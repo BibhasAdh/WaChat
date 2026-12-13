@@ -256,6 +256,11 @@ func isAnimatedWebP(data []byte) bool {
 
 // sendFile uploads path and sends it to a chat as an image, video or document.
 func sendFile(ctx context.Context, to types.JID, path, caption string) (msgRow, error) {
+	return sendFileEx(ctx, to, path, caption, false)
+}
+
+// sendFileEx is sendFile with an option to mark a video as a looping GIF.
+func sendFileEx(ctx context.Context, to types.JID, path, caption string, gif bool) (msgRow, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return msgRow{}, err
@@ -289,6 +294,10 @@ func sendFile(ctx context.Context, to types.JID, path, caption string) (msgRow, 
 		if caption != "" {
 			vm.Caption = &caption
 		}
+		if gif {
+			vm.GifPlayback = proto.Bool(true)
+			vm.GifAttribution = waE2E.VideoMessage_GIPHY.Enum()
+		}
 		msg, sub = &waE2E.Message{VideoMessage: vm}, vm
 	default:
 		dm := &waE2E.DocumentMessage{URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey, Mimetype: &mt,
@@ -298,7 +307,7 @@ func sendFile(ctx context.Context, to types.JID, path, caption string) (msgRow, 
 		}
 		msg, sub = &waE2E.Message{DocumentMessage: dm}, dm
 	}
-	return finishSend(ctx, to, msg, sub, kind, caption, mediaMeta{Mime: mt, Name: name, Size: up.FileLength}, data, path)
+	return finishSend(ctx, to, msg, sub, kind, caption, mediaMeta{Mime: mt, Name: name, Size: up.FileLength, Gif: gif}, data, path)
 }
 
 // sendSticker uploads a WebP file and sends it as a sticker.
@@ -369,8 +378,16 @@ func addSticker(src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return addStickerBytes(data)
+}
+
+// addStickerBytes stores WebP data in the sticker library, deduplicated by content hash.
+func addStickerBytes(data []byte) (string, error) {
 	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
 		return "", errors.New("stickers must be WebP files")
+	}
+	if len(data) > 2<<20 {
+		return "", errors.New("that sticker is too large")
 	}
 	h := sha256.Sum256(data)
 	dst := filepath.Join(stickerDir, hex.EncodeToString(h[:10])+".webp")

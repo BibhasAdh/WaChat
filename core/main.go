@@ -39,6 +39,7 @@ func emit(v any) {
 type command struct {
 	ID        int      `json:"id"`
 	Cmd       string   `json:"cmd"`
+	URL       string   `json:"url"`
 	To        string   `json:"to"`
 	Text      string   `json:"text"`
 	Chat      string   `json:"chat"`

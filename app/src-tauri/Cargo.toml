@@ -1,6 +1,6 @@
 [package]
 name = "wachat"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 [build-dependencies]
@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
-windows = { version = "0.62", features = ["UI_Notifications"] }
+windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = "s"

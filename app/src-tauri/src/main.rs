@@ -7,10 +7,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+
+/// State of the custom notification popup window.
+struct Toast {
+    ready: AtomicBool,           // the popup page has loaded and listens for cards
+    queue: Mutex<Vec<String>>,   // cards waiting for it to load
+    corner: Mutex<String>,       // "br", "tr", "bl" or "tl"
+}
 
 struct Core {
     stdin: Mutex<Option<ChildStdin>>,
@@ -89,6 +96,7 @@ fn notify(title: String, body: String, chat: String, app: AppHandle) {
 /// Remove this app's toasts from the Windows notification centre, so old message popups
 /// are not left behind once you are looking at the app.
 fn clear_toasts(app: &AppHandle) {
+    close_toast(app);
     #[cfg(windows)]
     {
         use windows::core::HSTRING;
@@ -111,6 +119,137 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+// ---- custom notification popup: a small transparent window in a screen corner ----
+
+/// Open a page of this project's GitHub repository in the default browser. Nothing else is allowed.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    const BASE: &str = "https://github.com/BibhasAdh/WaChat";
+    let ok = url == BASE
+        || (url.starts_with(&format!("{BASE}/")) && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '"'));
+    if !ok {
+        return Err("that link is not allowed".into());
+    }
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+const TOAST_W: f64 = 380.0;
+
+/// The part of the primary screen not covered by the taskbar, in physical pixels: (left, top, right, bottom).
+#[cfg(windows)]
+fn work_area() -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut r = RECT::default();
+    unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+    }
+    Some((r.left, r.top, r.right, r.bottom))
+}
+
+#[cfg(not(windows))]
+fn work_area() -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// Size the popup to `logical_h` and stick it to the chosen corner of the work area.
+fn place_toast(app: &AppHandle, logical_h: f64) {
+    let Some(w) = app.get_webview_window("toast") else { return };
+    let sf = w.scale_factor().unwrap_or(1.0);
+    let (wpx, hpx, margin) = ((TOAST_W * sf).round() as i32, (logical_h * sf).round() as i32, (4.0 * sf).round() as i32);
+    let (l, t, r, b) = work_area().unwrap_or_else(|| match w.primary_monitor() {
+        Ok(Some(m)) => (m.position().x, m.position().y, m.position().x + m.size().width as i32, m.position().y + m.size().height as i32),
+        _ => (0, 0, 1920, 1040),
+    });
+    let corner = app.state::<Toast>().corner.lock().unwrap().clone();
+    let x = if corner.ends_with('l') { l + margin } else { r - wpx - margin };
+    let y = if corner.starts_with('t') { t + margin } else { b - hpx - margin };
+    let _ = w.set_size(PhysicalSize::new(wpx.max(1) as u32, hpx.max(1) as u32));
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+}
+
+fn close_toast(app: &AppHandle) {
+    let st = app.state::<Toast>();
+    st.ready.store(false, Ordering::SeqCst);
+    st.queue.lock().unwrap().clear();
+    if let Some(w) = app.get_webview_window("toast") {
+        let _ = w.destroy();
+    }
+}
+
+/// Show a card in the popup, creating the popup window first if it is not open.
+#[tauri::command]
+async fn toast_show(app: AppHandle, payload: String, corner: String) -> Result<(), String> {
+    let st = app.state::<Toast>();
+    *st.corner.lock().unwrap() = corner;
+    if app.get_webview_window("toast").is_some() {
+        if st.ready.load(Ordering::SeqCst) {
+            let _ = app.emit_to("toast", "toast-add", payload);
+        } else {
+            st.queue.lock().unwrap().push(payload);
+        }
+        return Ok(());
+    }
+    st.ready.store(false, Ordering::SeqCst);
+    st.queue.lock().unwrap().push(payload);
+    WebviewWindowBuilder::new(&app, "toast", WebviewUrl::App("toast.html".into()))
+        .title("WaChat notification")
+        .inner_size(TOAST_W, 120.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false) // appearing must never steal the keyboard from what you are typing
+        .build()
+        .map_err(|e| e.to_string())?;
+    place_toast(&app, 120.0);
+    Ok(())
+}
+
+/// The popup page has loaded: hand over everything that arrived while it started.
+#[tauri::command]
+async fn toast_ready(app: AppHandle) {
+    let st = app.state::<Toast>();
+    st.ready.store(true, Ordering::SeqCst);
+    let pending: Vec<String> = st.queue.lock().unwrap().drain(..).collect();
+    for p in pending {
+        let _ = app.emit_to("toast", "toast-add", p);
+    }
+}
+
+#[tauri::command]
+async fn toast_resize(app: AppHandle, height: f64) {
+    place_toast(&app, height.clamp(40.0, 900.0));
+}
+
+#[tauri::command]
+async fn toast_close(app: AppHandle) {
+    close_toast(&app);
+}
+
+/// A button or click on a card: open the chat, send a quick reply, or mark it read.
+#[tauri::command]
+async fn toast_action(app: AppHandle, kind: String, chat: String, text: String) {
+    match kind.as_str() {
+        "open" => {
+            show_main(&app);
+            let _ = app.emit("notif-click", chat);
+        }
+        "reply" => {
+            let _ = app.emit("toast-reply", serde_json::json!({ "chat": chat, "text": text }));
+        }
+        "read" => {
+            let _ = app.emit("toast-read", chat);
+        }
+        _ => {}
+    }
+}
 fn kill_core(app: &AppHandle) {
     if let Some(c) = app.state::<Core>().child.lock().unwrap().as_mut() {
         let _ = c.kill();
@@ -124,7 +263,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Core { stdin: Mutex::new(None), child: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![core_send, set_unread, set_close_hides, notify])
+        .manage(Toast { ready: AtomicBool::new(false), queue: Mutex::new(Vec::new()), corner: Mutex::new("br".into()) })
+        .invoke_handler(tauri::generate_handler![core_send, set_unread, set_close_hides, notify, toast_show, toast_ready, toast_resize, toast_close, toast_action, open_url])
         .setup(|app| {
             let mut cmd = Command::new(core_path());
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
@@ -178,6 +318,9 @@ fn main() {
         })
         // Closing hides the window to the tray (so messages keep arriving) unless the user chose to quit.
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
             if let WindowEvent::Focused(true) = event {
                 clear_toasts(window.app_handle());
             }

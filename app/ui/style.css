@@ -900,3 +900,135 @@ main[data-freak] #msgs::-webkit-scrollbar-thumb{background:#ff3355aa}
 @keyframes tpinh{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:none}}
 @keyframes tpouth{to{opacity:0;transform:scale(.7)}}
 @media (prefers-reduced-motion:reduce){.inwrap .typingbar{animation:none!important}}
+/* ---- delete dialog: "for everyone" is the main action, "for me" a tiny corner link ---- */
+.delhd{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.delhd h2{margin:0 0 8px}
+.delme{flex:none;margin:2px -4px 0 0;padding:2px 6px!important;min-height:0!important;height:auto!important;border:0!important;border-radius:6px!important;background:none!important;box-shadow:none!important;
+  color:var(--dim);font-size:11px;font-weight:500;cursor:pointer;opacity:.75;text-decoration:underline;text-underline-offset:2px}
+.delme:hover{opacity:1;color:var(--text)}
+.delall{display:block;width:100%;height:50px;min-height:0;border:0!important;border-radius:16px!important;font:inherit;font-size:16px;font-weight:700;cursor:pointer;color:#fff;
+  background:linear-gradient(135deg,#ff5a5f,#e0262d)!important;box-shadow:0 8px 22px #e0262d66,inset 0 1px 0 #ffffff55;transition:transform .15s cubic-bezier(.3,1.5,.5,1),filter .15s}
+.delall:hover{filter:brightness(1.08);transform:translateY(-1px)}
+.delall:active{transform:scale(.97)}
+.delcorner{display:flex;justify-content:flex-end;margin:8px -2px -6px 0}
+.delme{margin:0!important;color:var(--dim)!important}
+.delme:hover{color:var(--text)!important}
+.delall{color:#fff!important}
+/* ---- nuke ---- */
+#nukebtn{margin-left:auto;color:#ff6b5f}
+.hdr #nukebtn+#ginfo{margin-left:0}
+#nuke{position:fixed;inset:0;z-index:2000;pointer-events:none;overflow:hidden}
+.nk-bomb{position:absolute;left:calc(50% - 32px);top:-170px;transform:rotate(6deg);filter:drop-shadow(0 10px 14px #0008);animation:nkdrop 1.15s cubic-bezier(.55,.05,.9,.6) forwards}
+@keyframes nkdrop{0%{transform:translateY(0) rotate(14deg)}100%{transform:translateY(calc(74vh + 170px)) rotate(-2deg)}}
+#nuke.boom .nk-bomb{display:none}
+.nk-flash{position:absolute;inset:0;background:#fff;opacity:0}
+#nuke.boom .nk-flash{animation:nkflash 1.1s ease-out}
+@keyframes nkflash{0%{opacity:.95}25%{opacity:.55;background:#ffcf6b}100%{opacity:0}}
+.nk-ring,.nk-cloud{position:absolute;left:50%;top:74%;opacity:0}
+.nk-ring{width:60px;height:60px;margin:-30px 0 0 -30px;border-radius:50%;border:6px solid #ffb347;box-shadow:0 0 40px #ff7a1a,inset 0 0 30px #ff7a1a}
+#nuke.boom .nk-ring{animation:nkring 1.2s ease-out forwards}
+#nuke.boom .nk-ring.r2{animation-delay:.18s;border-color:#fff2c4}
+@keyframes nkring{0%{opacity:1;transform:scale(.2)}100%{opacity:0;transform:scale(26)}}
+.nk-cloud{width:0;height:0}
+.nk-cloud i{position:absolute;border-radius:50%;transform-origin:50% 100%;opacity:0}
+.nk-cloud .c1{width:190px;height:190px;left:-95px;top:-170px;background:radial-gradient(circle at 40% 35%,#ffe9a8,#ff9a2e 45%,#c2410c 75%,#5b1a05)}
+.nk-cloud .c2{width:130px;height:130px;left:-150px;top:-120px;background:radial-gradient(circle at 40% 35%,#ffd27a,#ff7a1a 50%,#8a2b06)}
+.nk-cloud .c3{width:130px;height:130px;left:20px;top:-120px;background:radial-gradient(circle at 40% 35%,#ffd27a,#ff7a1a 50%,#8a2b06)}
+.nk-cloud .stem{width:56px;height:150px;left:-28px;top:-150px;border-radius:30px 30px 6px 6px;background:linear-gradient(#ff8a2b,#9a3412 60%,#3b1405)}
+#nuke.boom .nk-cloud{opacity:1}
+#nuke.boom .nk-cloud i{animation:nkcloud 2.3s cubic-bezier(.2,.8,.3,1) forwards}
+#nuke.boom .nk-cloud .c2,#nuke.boom .nk-cloud .c3{animation-delay:.12s}
+#nuke.boom .nk-cloud .c1{animation-delay:.22s}
+@keyframes nkcloud{0%{opacity:0;transform:scale(.1)}18%{opacity:1}70%{opacity:1;transform:scale(1) translateY(-40px)}100%{opacity:0;transform:scale(1.15) translateY(-70px)}}
+.nk-shake{animation:nkshake .7s cubic-bezier(.36,.07,.19,.97)}
+@keyframes nkshake{10%,90%{transform:translate(-3px,2px)}20%,80%{transform:translate(6px,-4px)}30%,50%,70%{transform:translate(-10px,5px)}40%,60%{transform:translate(10px,-6px)}}
+@media (prefers-reduced-motion:reduce){.nk-bomb{display:none}.nk-shake{animation:none}#nuke.boom .nk-cloud i{animation-duration:.8s}}
+.nk-cloud .c1{top:-300px}
+.nk-cloud .c2{top:-230px;left:-160px}
+.nk-cloud .c3{top:-230px;left:30px}
+.nk-cloud .stem{width:64px;height:230px;left:-32px;top:-230px}
+/* ---- one-time photo/video placeholder ---- */
+.m.once{display:flex;align-items:center;gap:11px;padding:9px 16px 9px 12px;min-width:190px}
+.m.once .onceic{flex:none;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--acc) 22%,transparent);color:var(--acc)}
+.m.once .oncet b{display:block;font-size:14px}
+.m.once .oncet small{display:block;margin-top:1px;color:var(--dim);font-size:12px}
+/* @mention picker: the highlighted person is an obvious accent-coloured oval */
+.mentions{padding:6px!important}
+.mi{align-items:center;padding:9px 16px!important;border-radius:999px;margin:1px 0;border:1px solid transparent;transition:background .12s,border-color .12s,transform .12s}
+.mi:hover{background:#ffffff14!important}
+.mi.sel{background:color-mix(in srgb,var(--acc) 34%,transparent)!important;border-color:var(--acc);box-shadow:0 0 0 1px color-mix(in srgb,var(--acc) 40%,transparent),0 4px 14px color-mix(in srgb,var(--acc) 25%,transparent)}
+.mi.sel span:first-child{font-weight:700;color:var(--text)}
+.mi.sel span:last-child{color:var(--text);opacity:.85}
+/* ---- settings tabs ---- */
+.stabs{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 6px}
+.mbox .stab{height:34px;padding:0 15px!important;border:0!important;border-radius:999px!important;background:#ffffff12!important;color:var(--dim)!important;font:inherit;font-size:13px;font-weight:600;cursor:pointer;box-shadow:none!important;transition:background .15s,color .15s}
+.mbox .stab:hover{background:#ffffff20!important;color:var(--text)!important}
+.mbox .stab.on{background:var(--acc)!important;color:var(--ink)!important}
+.spage{min-height:300px}
+.sslide{padding:2px 0 6px}
+.sslide .rng{width:100%}
+.sbtns{display:flex;gap:8px}
+.mbox .sbtn{height:32px;padding:0 14px!important;border-radius:999px!important}
+.keys{display:grid;gap:4px;margin:4px 0}
+.krow{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dim)}
+.krow kbd{flex:none;min-width:92px;text-align:center;padding:3px 8px;border-radius:8px;background:#ffffff14;border:1px solid #ffffff1c;color:var(--text);font:12px "Cascadia Mono",Consolas,monospace}
+.gopts.off{opacity:.45;pointer-events:none}
+
+/* ---- applied preferences ---- */
+#msgs{font-size:var(--msgfs,14px)}
+
+
+[data-reduce] *,[data-reduce] *::before,[data-reduce] *::after{animation-duration:.001ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+[data-reduce] #roses{display:none}
+[data-blurprev] .chat .p{filter:blur(5px);transition:filter .15s}
+[data-blurprev] .chat:hover .p,[data-blurprev] .chat.sel .p{filter:none}
+.mbox.settings .mscroll{height:min(640px,88vh);max-height:none}
+
+/* compact messages: a little less air, nothing squashed. Only plain text bubbles shrink; media, stickers,
+   albums, voice notes and one-time placeholders keep their own spacing. */
+[data-compact] #msgs{gap:3px!important}
+[data-compact] .m:not(.media):not(.stk):not(.album):not(.once):not(:has(> .vp)){padding:6px 13px!important;border-radius:16px}
+[data-compact] .m.me:not(.media):not(.stk):not(.album):not(.once):not(:has(> .vp)){border-bottom-right-radius:5px}
+[data-compact] .m:not(.me):not(.media):not(.stk):not(.album):not(.once):not(:has(> .vp)){border-bottom-left-radius:5px}
+.dndnote{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 2px;padding:10px 14px;border-radius:16px;background:#f5a52422;border:1px solid #f5a52455;color:#ffd699;font-size:13px}
+.mbox .dndnote button{flex:none;height:30px;padding:0 14px!important;border-radius:999px!important}
+/* sticker panel tabs + GIF browser */
+.stickers .ptabs{flex:none;display:flex;gap:4px;padding:3px;border-radius:999px;background:#ffffff12}
+.stickers .ptabs button{flex:1;height:32px;min-height:0;padding:0!important;border:0!important;border-radius:999px!important;background:transparent!important;box-shadow:none!important;color:var(--dim)!important;font:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:background .18s,color .18s}
+.stickers .ptabs button.on{background:var(--acc)!important;color:var(--ink)!important}
+.stickers .ppane{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
+.stickers .ppane[hidden]{display:none}
+#gifq{flex:none;height:38px;box-sizing:border-box;padding:0 16px;border:0;border-radius:999px;background:#ffffff1a;color:var(--text);font:inherit;font-size:13.5px;outline:0}
+#gifq:focus{box-shadow:0 0 0 2px var(--acc)}
+.gifgrid{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:2px}
+.gcols{display:flex;gap:8px;align-items:flex-start}
+.gcol{flex:1;min-width:0}
+.gifgrid img{display:block;width:100%;height:auto;margin:0 0 8px;border-radius:14px;cursor:pointer;background:#ffffff12;break-inside:avoid;transition:transform .15s cubic-bezier(.3,1.5,.5,1),filter .15s}
+.gifgrid img:hover{transform:scale(1.03);filter:brightness(1.1)}
+.gifgrid .empty,.gifgrid .gifkey{color:var(--dim);font-size:13px}
+.gifkey{display:flex;flex-direction:column;gap:10px;padding:6px 4px}
+.gifkey b{color:var(--text);font-size:15px}
+.gifkey p{margin:0;line-height:1.45}
+.gifkey input{height:38px;box-sizing:border-box;padding:0 14px;border:0;border-radius:12px;background:#ffffff1a;color:var(--text);font:inherit;font-size:13px;outline:0;user-select:text}
+.gifkey input:focus{box-shadow:0 0 0 2px var(--acc)}
+.gifsave{height:38px;min-height:0;border:0!important;border-radius:999px!important;background:var(--acc)!important;color:var(--ink)!important;font:inherit;font-weight:700;cursor:pointer}
+.gifcredit{flex:none;text-align:center;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);opacity:.7}
+/* GIFs: a muted looping video that behaves like a picture */
+.gifbox{position:relative;overflow:hidden;cursor:default}
+.gifbox video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;background:transparent}
+.gifbox .giftag{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:999px;background:#000a;color:#fff;font-size:10.5px;font-weight:700;letter-spacing:.06em;pointer-events:none}
+.gifbox.gifbad::after{content:"GIF unavailable";position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font-size:12px}
+/* right-click actions stack vertically beside the bubble; --sy nudges them back inside the chat when the bubble is near an edge */
+.mact{flex-direction:column;gap:6px;--sy:0px}
+.m.me .mact{align-items:flex-end;transform:translate(40px,calc(-50% + var(--sy))) scale(.85)}
+.m:not(.me) .mact{align-items:flex-start;transform:translate(-40px,calc(-50% + var(--sy))) scale(.85)}
+.m.acts .mact{transform:translate(0,calc(-50% + var(--sy))) scale(1)}
+.mact .abtn{width:max-content}
+/* update notice */
+#tb-update{position:relative;color:var(--acc)}
+#tb-update .tbadge{position:absolute;top:7px;right:7px;width:9px;height:9px;min-width:0;padding:0;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px var(--panel);animation:updpulse 1.8s ease-in-out infinite}
+@keyframes updpulse{50%{transform:scale(1.35);opacity:.7}}
+@media (prefers-reduced-motion:reduce){#tb-update .tbadge{animation:none}}
+.relnotes{margin:0 0 14px;max-height:240px;overflow:auto;padding:12px 14px;border-radius:14px;background:#ffffff10;font:12.5px/1.5 inherit;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.updbtns{display:flex;gap:8px;flex-wrap:wrap}
+.updbtns .primary{background:var(--acc)!important;color:var(--ink)!important;font-weight:700}

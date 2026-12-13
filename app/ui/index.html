@@ -21,7 +21,7 @@
     <label class="tb-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input id="search" placeholder="Search chats" autocomplete="off" title="Ctrl+K"></label>
   </div>
   <div class="tb-right" data-tauri-drag-region>
-    <button type="button" id="tb-stories" class="tb-ic flat" title="Stories"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3.2 2.2"/><circle cx="12" cy="12" r="4.2"/></svg><span id="tb-sbadge" class="tbadge" hidden></span></button>
+    <button type="button" id="tb-update" class="tb-ic flat" title="Update available" aria-label="Update available" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.8 12 15.3l4.5-4.5M5 19.5h14"/></svg><span class="tbadge"></span></button><button type="button" id="tb-stories" class="tb-ic flat" title="Stories"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3.2 2.2"/><circle cx="12" cy="12" r="4.2"/></svg><span id="tb-sbadge" class="tbadge" hidden></span></button>
     <button type="button" id="setbtn" class="tb-ic flat" title="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button type="button" id="tb-me" class="tb-me" title="You"><span class="av"></span></button>
     <div class="tb-btns">
@@ -69,7 +69,7 @@
         </ul></section>
       </div>
     </div>
-    <header class="hdr"><span id="hav" class="av" hidden></span><div class="ht"><div id="title">Select a chat</div></div><button type="button" id="ginfo" class="icon" title="Group settings" hidden>&#9881;</button></header>
+    <header class="hdr"><span id="hav" class="av" hidden></span><div class="ht"><div id="title">Select a chat</div></div><button type="button" id="nukebtn" class="icon" title="Nuke them" aria-label="Nuke them"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10.1 8.709L7.2 3.686A9.6 9.6 0 0 1 16.8 3.686L13.9 8.709A3.8 3.8 0 0 0 10.1 8.709ZM15.8 12L21.6 12A9.6 9.6 0 0 1 16.8 20.314L13.9 15.291A3.8 3.8 0 0 0 15.8 12ZM10.1 15.291L7.2 20.314A9.6 9.6 0 0 1 2.4 12L8.2 12A3.8 3.8 0 0 0 10.1 15.291Z"/><circle cx="12" cy="12" r="1.9"/></svg></button><button type="button" id="ginfo" class="icon" title="Group settings" hidden>&#9881;</button></header>
     <button id="older" type="button" hidden></button>
     <div id="msgs"></div>
     <div id="toast" class="toast" hidden></div>
@@ -92,8 +92,16 @@
       <div id="fxrow" class="fxrow" role="group" aria-label="Voice effect"></div>
     </div>
     <div id="stickers" class="stickers" hidden>
-      <div id="sgrid" class="sgrid"></div>
-      <button type="button" id="sadd" title="Add WebP stickers">+ Add</button>
+      <div class="ptabs" role="tablist"><button type="button" id="tabstk" class="on" role="tab">Stickers</button><button type="button" id="tabgif" role="tab">GIFs</button></div>
+      <div id="stkpane" class="ppane">
+        <div id="sgrid" class="sgrid"></div>
+        <button type="button" id="sadd" title="Add WebP stickers">+ Add</button>
+      </div>
+      <div id="gifpane" class="ppane" hidden>
+        <input id="gifq" type="search" placeholder="Search GIFs" autocomplete="off" spellcheck="false">
+        <div id="gifgrid" class="gifgrid"></div>
+        <div class="gifcredit">Powered by GIPHY</div>
+      </div>
     </div>
     <div id="fxpop" class="fxpop" hidden></div>
     <form id="composer" autocomplete="off">
@@ -117,6 +125,6 @@
   </filter>
 </svg>
 <script src="voicefx.js"></script>
-<script src="app.js"></script>
+<script src="stickermaker.js"></script><script src="app.js"></script>
 </body>
 </html>

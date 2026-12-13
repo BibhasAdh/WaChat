@@ -30,7 +30,8 @@ function toast(text) {
 }
 
 const LABELS = { sticker: "[sticker]", image: "[image]", video: "[video]", audio: "[voice message]", document: "[file]" };
-const label = (m) => (m.text ? mentionText(m) : LABELS[m.kind] || "");
+const onceWord = (m) => { const mt = m.media?.mime || ""; return /^video\//.test(mt) ? "video" : /^audio\//.test(mt) ? "voice message" : mt ? "photo" : "photo or video"; };
+const label = (m) => (m.text ? mentionText(m) : m.kind === "viewonce" ? `[one-time ${onceWord(m)}]` : LABELS[m.kind] || "");
 
 // ---- seen indicators ------------------------------------------------------
 
@@ -156,9 +157,34 @@ function addReplyBtn(d, m) {
   box.className = "mact";
   const btns = [mk("a-reply", "Reply", "\u21A9", () => setReply(m))];
   if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "\u2B07", () => saveMedia(m)));
+  if (m.kind === "image" || (m.kind === "video" && m.media?.gif)) btns.push(mk("a-stk", "Save as sticker", "\u2726", () => makeSticker(m)));
   btns.push(mk("a-del", "Delete", "\u{1F5D1}", () => askDelete(m)));
   box.append(...btns);
   d.appendChild(box);
+}
+
+// Turn a photo or GIF into a 512x512 WebP sticker and add it to the sticker library.
+const stickerBusy = new Set();
+async function makeSticker(m) {
+  const key = m.chat + "|" + m.id;
+  if (stickerBusy.has(key)) return;
+  stickerBusy.add(key);
+  toast(m.kind === "image" ? "Making sticker\u2026" : "Making animated sticker\u2026");
+  let blobUrl = "";
+  try {
+    const blob = await (await fetch(await mediaURL(m))).blob();
+    blobUrl = URL.createObjectURL(blob);
+    const bytes = m.kind === "image" ? await StickerMaker.fromImage(blobUrl) : await StickerMaker.fromVideo(blobUrl);
+    const r = await call({ cmd: "add_sticker_data", data: bytesToBase64(bytes) });
+    if (!r.ok) throw new Error(r.error);
+    toast("Saved to your stickers");
+    if (!$("stickers").hidden && panelTab === "stk") renderStickerGrid(r.stickers || []);
+  } catch (e) {
+    toast("Couldn\u2019t make a sticker: " + (e.message || e));
+  } finally {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    stickerBusy.delete(key);
+  }
 }
 
 let actsOpen = null; // the bubble whose Reply/Delete are showing
@@ -184,7 +210,17 @@ $("msgs").addEventListener("contextmenu", (e) => {
   e.preventDefault();
   const was = d.classList.contains("acts");
   closeActions();
-  if (!was) { d.classList.add("acts"); d.querySelectorAll(".abtn").forEach((b) => (b.tabIndex = 0)); actsOpen = d; }
+  if (!was) {
+    d.classList.add("acts"); d.querySelectorAll(".abtn").forEach((b) => (b.tabIndex = 0)); actsOpen = d;
+    // keep the stack inside the message area: measure it where it will end up, then nudge it back in
+    const mact = d.querySelector(".mact"), area = $("msgs").getBoundingClientRect();
+    if (mact && area.height) {
+      mact.style.setProperty("--sy", "0px");
+      const dr = d.getBoundingClientRect(), h2 = mact.offsetHeight, top = dr.top + dr.height / 2 - h2 / 2;
+      const pad = 8, shift = top < area.top + pad ? area.top + pad - top : top + h2 > area.bottom - pad ? area.bottom - pad - (top + h2) : 0;
+      mact.style.setProperty("--sy", Math.round(shift) + "px");
+    }
+  }
 });
 document.addEventListener("pointerdown", (e) => { if (actsOpen && !(e.target.closest && e.target.closest(".mact"))) closeActions(); }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeActions(); });
@@ -201,11 +237,15 @@ function askDelete(m) {
     if (!r.ok) toast("Could not delete: " + r.error);
   };
   const row = (label, everyone) => h("button", { type: "button", class: "irow-danger", onclick: () => go(everyone) }, label);
+  const note = canEveryone ? "Delete for everyone removes it from their chat too." : m.from_me ? "It is too old to delete for everyone, so only your copy can be removed." : "This only removes it from this app; the sender and others still see it.";
+  // When both are possible, "Delete for everyone" is the big button and "for me" is a tiny link in the corner.
+  const tiny = canEveryone ? h("button", { type: "button", class: "delme", title: "Remove it from this app only", onclick: () => go(false) }, "delete for me") : null;
   openModal(h("h2", {}, "Delete message?"),
-    h("p", { class: "dim", style: "margin:0 0 12px" }, canEveryone ? "Delete for everyone removes it from their chat too." : m.from_me ? "It is too old to delete for everyone, so only your copy can be removed." : "This only removes it from this app; the sender and others still see it."),
-    iCard(row("Delete for me", false), canEveryone ? row("Delete for everyone", true) : null),
+    h("p", { class: "dim", style: "margin:0 0 12px" }, note),
+    canEveryone ? h("button", { type: "button", class: "delall", onclick: () => go(true) }, "Delete for everyone") : iCard(row("Delete for me", false)),
     h("div", { class: "igap" }),
-    iCard(h("button", { type: "button", class: "irow-accent", onclick: closeModal }, "Cancel")));
+    iCard(h("button", { type: "button", class: "irow-accent", onclick: closeModal }, "Cancel")),
+    tiny ? h("div", { class: "delcorner" }, tiny) : null);
   $("mbox").className = "mbox ios";
 }
 
@@ -457,6 +497,14 @@ function mediaBox(m, max) {
   return box;
 }
 
+// One-time photos, videos and voice notes: only a placeholder. They are meant to be seen once, on the phone.
+function renderOnce(m, d) {
+  d.classList.add("once");
+  const ic = h("span", { class: "onceic" });
+  ic.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="3.2 3.2"/><path d="M10.4 9.6 12.4 8.2v7.6"/></svg>';
+  d.append(ic, h("div", { class: "oncet" }, h("b", {}, "One-time " + onceWord(m)), h("small", {}, "Open it on your phone")));
+}
+
 function renderSticker(m, d) {
   d.classList.add("stk");
   const box = mediaBox(m, 160);
@@ -493,6 +541,7 @@ function renderImage(m, d) {
 }
 
 function renderVideo(m, d) {
+  if (m.media?.gif) return renderGif(m, d);
   const box = mediaBox(m, 320);
   if (m.thumb) { const img = document.createElement("img"); img.src = m.thumb; box.appendChild(img); }
   const play = document.createElement("div");
@@ -508,6 +557,36 @@ function renderVideo(m, d) {
       box.onclick = null; box.style.cursor = "default";
     } catch (e) { play.textContent = "⚠"; toast("Download failed: " + (e.message || e)); }
   };
+  d.appendChild(box);
+}
+
+// A video marked as a GIF: no play button, no controls, no sound. It loops on its own while it is on screen.
+const gifWatch = typeof IntersectionObserver === "function" ? new IntersectionObserver((es) => {
+  for (const e of es) {
+    const v = e.target;
+    if (!e.isIntersecting) { v.pause(); continue; }
+    if (v.dataset.loaded) { v.play().catch(() => {}); continue; }
+    v.dataset.loaded = "1";
+    mediaURL(v._m).then((url) => { v.src = url; v.play().catch(() => {}); }, () => { v.dataset.loaded = ""; v.parentNode?.classList.add("gifbad"); });
+  }
+}, { rootMargin: "200px" }) : null;
+function renderGif(m, d) {
+  const box = mediaBox(m, 280);
+  box.classList.add("gifbox");
+  if (m.thumb) { const img = document.createElement("img"); img.src = m.thumb; box.appendChild(img); }
+  const v = document.createElement("video");
+  v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.controls = false; v.disablePictureInPicture = true;
+  v.setAttribute("muted", ""); v._m = m;
+  // sent GIFs have no stored size: take it from the clip, keeping the bubble within 280px
+  v.addEventListener("loadedmetadata", () => {
+    if (m.media?.w && m.media?.h || !v.videoWidth) return;
+    const [w, h2] = fit(v.videoWidth, v.videoHeight, 280);
+    box.style.width = w + "px"; box.style.height = h2 + "px";
+  });
+  box.appendChild(v);
+  const tag = document.createElement("span"); tag.className = "giftag"; tag.textContent = "GIF"; box.appendChild(tag);
+  if (gifWatch) gifWatch.observe(v);
+  else mediaURL(m).then((url) => { v.src = url; });
   d.appendChild(box);
 }
 
@@ -718,6 +797,7 @@ function msgEl(m) {
   if (m.reply) d.appendChild(quoteEl(m.reply));
   switch (m.kind) {
     case "sticker": renderSticker(m, d); addReplyBtn(d, m); return d;
+    case "viewonce": renderOnce(m, d); return d;
     case "image": renderImage(m, d); break;
     case "video": renderVideo(m, d); break;
     case "audio": renderAudio(m, d); break;
@@ -907,7 +987,7 @@ let online = false, homeStats = null;
 const fmtBytes = (b) => (b < 1048576 ? Math.max(0, Math.round(b / 1024)) + " KB" : b < 1073741824 ? (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + " MB" : (b / 1073741824).toFixed(1) + " GB");
 const chatTime = (ts) => {
   const d = new Date(ts * 1000), now = new Date();
-  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...(prefs.clock === "12" ? { hour12: true } : prefs.clock === "24" ? { hour12: false } : {}) });
   const y = new Date(now); y.setDate(now.getDate() - 1);
   return d.toDateString() === y.toDateString() ? "Yesterday" : d.toLocaleDateString([], { month: "short", day: "numeric" });
 };
@@ -1100,6 +1180,7 @@ function onMessage(m) {
     if (atBottom || m.from_me) stickBottom();
     if (!m.from_me) { if (viewing()) call({ cmd: "read", chat: c.jid }); else c.unread++; }
   } else if (!m.from_me) c.unread++;
+  if (!m.from_me && !m.pending && !prefs.dnd && m.ts >= Date.now() / 1000 - 60) playSfx("recv"); // not for backlog
   maybeNotify(c, m);
   renderChats();
 }
@@ -1109,13 +1190,42 @@ function onMessage(m) {
 async function maybeNotify(c, m) {
   if (m.from_me || m.pending) return;
   if (m.ts < Date.now() / 1000 - 60) return;
-  if (prefs.dnd) return;
+  if (prefs.dnd || !prefs.notifs) return;
   if (await appActive()) return; // you are looking at the app: no popups for anything
   try {
+    if (prefs.notifStyle === "custom") return showToast(c, m);
     const who = m.is_group ? (m.push_name || "Someone") + ": " : "";
-    await window.__TAURI__.core.invoke("notify", { title: display(c), body: who + label(m), chat: c.jid });
+    await window.__TAURI__.core.invoke("notify", { title: display(c), body: prefs.notifText ? who + label(m) : "New message", chat: c.jid });
   } catch (e) { console.error("notify failed", e); }
 }
+
+// WaChat's own popup (a small window in a screen corner), instead of a Windows notification.
+function showToast(c, m, opts = {}) {
+  const payload = {
+    chat: opts.noChat ? "" : c.jid, name: display(c), freak: !!prefs.freakChats[c.jid],
+    text: prefs.notifText ? label(m) : "New message", who: m.is_group && prefs.notifText ? (m.push_name || "Someone") : "",
+    avatar: avatarURL.get(c.jid) || "", secs: prefs.toastSecs, corner: prefs.toastCorner,
+  };
+  return window.__TAURI__.core.invoke("toast_show", { payload: JSON.stringify(payload), corner: prefs.toastCorner });
+}
+// Buttons on the popup come back as events.
+listen("toast-reply", async (e) => {
+  const { chat, text } = e.payload || {};
+  const c = chats.get(chat);
+  if (!c || !text) return;
+  const r = await call({ cmd: "send_text", to: chat, text });
+  if (!r.ok) return toast("Reply failed: " + r.error);
+  playSfx("send");
+  c.unread = 0; call({ cmd: "read", chat });
+  onMessage({ id: r.msg_id, chat, from_me: true, is_group: chat.endsWith("@g.us"), kind: "text", text, sender: "", ts: Math.floor(Date.now() / 1000), noFx: true });
+});
+listen("toast-read", (e) => {
+  const c = chats.get(e.payload);
+  if (!c) return;
+  c.unread = 0;
+  call({ cmd: "read", chat: c.jid });
+  renderChats();
+});
 
 // True while the window is on screen and has focus (not hidden to the tray, minimised or behind another app).
 async function appActive() {
@@ -1133,10 +1243,26 @@ listen("notif-click", (e) => {
 });
 
 // ---- preferences kept on this machine ----
-const prefs = { dnd: false, closeHides: true, freakChats: {} }; // freakChats: chat jid -> true
+const prefs = {
+  dnd: false, closeHides: true, freakChats: {},       // freakChats: chat jid -> true
+  sfx: true, sfxVol: 0.6, sfxSend: true, sfxRecv: true, sfxStyle: "pop",
+  enterSends: true, clock: "auto", showTyping: true, msgSize: 14, compact: false, reduceMotion: false,
+  notifs: true, notifText: true, blurPreviews: false,
+  giphyKey: "", updateCheck: true,
+  notifStyle: "custom", toastCorner: "br", toastSecs: 7,   // "custom" = WaChat popup, "windows" = Windows toast
+};
 try { Object.assign(prefs, JSON.parse(localStorage.getItem("wachat-prefs") || "{}")); } catch (_) { /* defaults */ }
+const PREF_DEFAULTS = JSON.parse(JSON.stringify(prefs));
+function applyPrefs() {
+  const root = document.documentElement;
+  root.style?.setProperty("--msgfs", prefs.msgSize + "px");
+  root.toggleAttribute?.("data-compact", !!prefs.compact);
+  root.toggleAttribute?.("data-reduce", !!prefs.reduceMotion);
+  root.toggleAttribute?.("data-blurprev", !!prefs.blurPreviews);
+}
 function setPref(k, v) {
   prefs[k] = v;
+  applyPrefs();
   try { localStorage.setItem("wachat-prefs", JSON.stringify(prefs)); } catch (_) { /* not persisted */ }
   if (k === "closeHides") window.__TAURI__.core.invoke("set_close_hides", { hide: v }).catch(() => {});
   $("tb-me")?.classList.toggle("dnd", !!prefs.dnd);
@@ -1197,6 +1323,59 @@ function freakify(text) {
   }).join("");
 }
 window.__TAURI__.core.invoke("set_close_hides", { hide: prefs.closeHides }).catch(() => {});
+applyPrefs();
+
+// ---- sound effects: tiny synthesised blips, so there are no audio files to ship ----
+const Sfx = (() => {
+  let ctx = null;
+  const ac = () => {
+    if (ctx) return ctx;
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    try { ctx = new C(); } catch (_) { return null; }
+    return ctx;
+  };
+  const tone = (a, t, f0, f1, dur, vol, type = "sine") => {
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination);
+    o.start(t); o.stop(t + dur + 0.03);
+  };
+  const STYLES = {
+    pop:   { name: "Pop",     send: (a, t, v) => { tone(a, t, 420, 880, 0.11, v); tone(a, t + 0.02, 840, 1320, 0.08, v * 0.3, "triangle"); },
+                              recv: (a, t, v) => { tone(a, t, 880, 880, 0.16, v * 0.9); tone(a, t + 0.11, 1175, 1175, 0.24, v * 0.8); } },
+    chime: { name: "Chime",   send: (a, t, v) => { tone(a, t, 988, 988, 0.2, v * 0.7, "triangle"); tone(a, t + 0.07, 1480, 1480, 0.18, v * 0.4, "triangle"); },
+                              recv: (a, t, v) => { [784, 988, 1319].forEach((f, i) => tone(a, t + i * 0.09, f, f, 0.3, v * 0.7, "triangle")); } },
+    drop:  { name: "Droplet", send: (a, t, v) => tone(a, t, 760, 260, 0.16, v),
+                              recv: (a, t, v) => { tone(a, t, 500, 980, 0.12, v); tone(a, t + 0.13, 620, 1040, 0.16, v * 0.7); } },
+  };
+  return {
+    STYLES,
+    state: () => (ctx ? ctx.state : "none"),
+    warm() { const a = ac(); a?.resume?.(); }, // call from a user gesture so the engine allows sound later
+    play(kind, style, vol) {
+      try { // a sound problem must never get in the way of sending or receiving
+        const a = ac();
+        if (!a || !a.createOscillator) return;
+        a.resume?.();
+        const s = STYLES[style] || STYLES.pop;
+        s[kind](a, a.currentTime + 0.01, Math.max(0, Math.min(1, vol)) * 0.32);
+      } catch (e) { console.error("sound failed", e); }
+    },
+  };
+})();
+// Browsers keep audio locked until the page has been clicked or typed in. Unlock it on the first gesture,
+// so a message that arrives later (no gesture involved) can still make its sound.
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => Sfx.warm(), { once: true, capture: true });
+function playSfx(kind) {
+  if (!prefs.sfx || (kind === "send" ? !prefs.sfxSend : !prefs.sfxRecv)) return;
+  Sfx.play(kind, prefs.sfxStyle, prefs.sfxVol);
+}
 
 async function loadChats() {
   const r = await call({ cmd: "chats" });
@@ -1360,6 +1539,7 @@ $("composer").onsubmit = (ev) => {
     clearReply();
   }
   flySendButton();
+  playSfx("send");
   onMessage(m);
   call(msg).then((r) => {
     if (!r.ok) return toast("Send failed: " + r.error);
@@ -1379,6 +1559,7 @@ async function sendFiles(paths) {
     const r = await call({ cmd: "send_file", to, path });
     if (!r.ok) { uploadDone(id, false); toast("Send failed: " + r.error); return; }
     uploadDone(id, true);
+    playSfx("send");
     onMessage(r.message);
   }
 }
@@ -1431,6 +1612,52 @@ window.__TAURI__.webview.getCurrentWebview().onDragDropEvent((e) => {
 
 // ---- sticker panel --------------------------------------------------------
 
+async function sendStickerFile(p, optimistic) {
+  if (!current) return;
+  playSfx("send");
+  const chat = current.jid;
+  let tmp = null;
+  if (optimistic) { // show it right away (dimmed) and swap in the real message once the server accepts it
+    tmp = { id: "tmp-" + nextId, chat, from_me: true, is_group: false, kind: "sticker", text: "", sender: "",
+      ts: Math.floor(Date.now() / 1000), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true };
+    onMessage(tmp);
+  }
+  const r = await call({ cmd: "send_sticker", to: chat, path: p });
+  if (tmp) {
+    const i = curMsgs.indexOf(tmp);
+    if (i >= 0) { curMsgs.splice(i, 1); $("msgs").children[i]?.remove(); }
+  }
+  if (r.ok) { if (r.message) onMessage(tmp ? { ...r.message, noFx: true } : r.message); } // (the dimmed copy already did the entrance)
+  else toast("Send failed: " + r.error);
+}
+
+// ---- nuke: a bomb drops across the window, then a sticker lands in the chat ----
+const NUKE_STICKER = "C:\\Users\\bibha\\Downloads\\sticker-ACAC9222.webp";
+const BOMB_SVG = `<svg viewBox="0 0 60 140" width="64" height="150" aria-hidden="true"><defs><linearGradient id="nkg" x1="0" x2="1"><stop offset="0" stop-color="#2b3340"/><stop offset=".45" stop-color="#6b7686"/><stop offset="1" stop-color="#262d38"/></linearGradient></defs>
+<path d="M14 96 L1 126 L17 113Z M46 96 L59 126 L43 113Z M25 108h10v26H25z" fill="#2f3743" stroke="#11151b"/>
+<path d="M30 4C45 24 47 44 47 70c0 26-4 36-17 42C17 106 13 96 13 70 13 44 15 24 30 4Z" fill="url(#nkg)" stroke="#11151b" stroke-width="1.5"/>
+<rect x="13" y="50" width="34" height="9" fill="#ffd43b"/><rect x="13" y="64" width="34" height="5" fill="#ffd43b"/><path d="M30 38l4 7h-8z" fill="#e03131"/></svg>`;
+let nuking = false;
+function nukeFx() {
+  const o = h("div", { id: "nuke" });
+  o.innerHTML = `<div class="nk-bomb">${BOMB_SVG}</div><div class="nk-flash"></div><div class="nk-ring"></div><div class="nk-ring r2"></div><div class="nk-cloud"><i class="stem"></i><i class="c2"></i><i class="c3"></i><i class="c1"></i></div>`;
+  document.body.appendChild(o);
+  const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const hit = calm ? 150 : 1150;
+  setTimeout(() => { o.classList.add("boom"); document.body.classList.add("nk-shake"); }, hit);
+  setTimeout(() => document.body.classList.remove("nk-shake"), hit + 700);
+  setTimeout(() => o.remove(), hit + 2600);
+  return new Promise((res) => setTimeout(res, hit));
+}
+$("nukebtn").onclick = async () => {
+  if (nuking || !current) return;
+  nuking = true;
+  try {
+    await nukeFx();
+    await sendStickerFile(localStorage.getItem("wachat-nuke-sticker") || NUKE_STICKER, false);
+  } finally { setTimeout(() => { nuking = false; }, 2800); }
+};
+
 function renderStickerGrid(list) {
   const g = $("sgrid");
   if (!list.length) {
@@ -1440,20 +1667,7 @@ function renderStickerGrid(list) {
   g.replaceChildren(...list.map((p) => {
     const i = document.createElement("img");
     i.loading = "lazy"; i.src = convertFileSrc(p);
-    i.onclick = async () => {
-      if (!current) return;
-      $("stickers").hidden = true;
-      const chat = current.jid;
-      // Show it right away (dimmed) and swap in the real message once the server accepts it.
-      const tmp = { id: "tmp-" + nextId, chat, from_me: true, is_group: false, kind: "sticker", text: "", sender: "",
-        ts: Math.floor(Date.now() / 1000), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true };
-      onMessage(tmp);
-      const r = await call({ cmd: "send_sticker", to: chat, path: p });
-      const i = curMsgs.indexOf(tmp);
-      if (i >= 0) { curMsgs.splice(i, 1); $("msgs").children[i]?.remove(); }
-      if (r.ok) onMessage({ ...r.message, noFx: true }); // the dimmed copy already did the entrance: do not bounce again
-      else toast("Send failed: " + r.error);
-    };
+    i.onclick = () => { $("stickers").hidden = true; sendStickerFile(p, true); };
     const w = document.createElement("div");
     w.className = "sitem";
     const x = document.createElement("button");
@@ -1471,8 +1685,94 @@ function renderStickerGrid(list) {
 $("sbtn").onclick = async () => {
   const p = $("stickers");
   p.hidden = !p.hidden;
-  if (!p.hidden) renderStickerGrid((await call({ cmd: "stickers" })).stickers || []);
+  if (p.hidden) return;
+  if (panelTab === "gif") return openGifTab();
+  renderStickerGrid((await call({ cmd: "stickers" })).stickers || []);
 };
+
+// ---- GIF browser (GIPHY). Needs a free API key from developers.giphy.com, kept only on this computer. ----
+let panelTab = "stk";
+const gif = { q: "", offset: 0, busy: false, done: false, seq: 0, hs: [0, 0] };
+function setPanelTab(t) {
+  panelTab = t;
+  $("tabstk").classList.toggle("on", t === "stk");
+  $("tabgif").classList.toggle("on", t === "gif");
+  $("stkpane").hidden = t !== "stk";
+  $("gifpane").hidden = t !== "gif";
+}
+$("tabstk").onclick = async () => { setPanelTab("stk"); renderStickerGrid((await call({ cmd: "stickers" })).stickers || []); };
+$("tabgif").onclick = () => openGifTab();
+
+function openGifTab() {
+  setPanelTab("gif");
+  if (!prefs.giphyKey) return gifKeyForm();
+  if (!$("gifgrid").querySelector("img")) gifSearch($("gifq").value);
+  $("gifq").focus();
+}
+function gifKeyForm() {
+  const input = h("input", { type: "text", placeholder: "Paste your GIPHY API key", spellcheck: "false", autocomplete: "off" });
+  const save = () => { const k = input.value.trim(); if (!k) return; setPref("giphyKey", k); $("gifgrid").replaceChildren(); gifSearch(""); };
+  input.onkeydown = (e) => { if (e.key === "Enter") save(); };
+  $("gifgrid").replaceChildren(h("div", { class: "gifkey" },
+    h("b", {}, "Connect GIPHY"),
+    h("p", {}, "GIF search needs a free API key. Create one at developers.giphy.com (Create an app, choose API), then paste it here. Searches go to GIPHY; the key stays on this computer."),
+    input, h("button", { type: "button", class: "gifsave", onclick: save }, "Save key")));
+}
+function gifSearch(q) {
+  gif.q = q.trim(); gif.offset = 0; gif.done = false; gif.seq++;
+  gif.hs = [0, 0];
+  $("gifgrid").replaceChildren(h("div", { class: "gcols" }, h("div", { class: "gcol" }), h("div", { class: "gcol" })));
+  $("gifgrid").scrollTop = 0;
+  gifMore();
+}
+async function gifMore() {
+  if (gif.busy || gif.done || !prefs.giphyKey) return;
+  gif.busy = true;
+  const seq = gif.seq, grid = $("gifgrid");
+  try {
+    const url = new URL("https://api.giphy.com/v1/gifs/" + (gif.q ? "search" : "trending"));
+    url.searchParams.set("api_key", prefs.giphyKey);
+    url.searchParams.set("limit", "24"); url.searchParams.set("offset", String(gif.offset)); url.searchParams.set("rating", "pg-13");
+    if (gif.q) url.searchParams.set("q", gif.q);
+    const res = await fetch(url);
+    if (res.status === 401 || res.status === 403) { setPref("giphyKey", ""); if (seq === gif.seq) gifKeyForm(); toast("GIPHY rejected that key"); return; }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const j = await res.json();
+    if (seq !== gif.seq) return; // a newer search replaced this one
+    const items = j.data || [];
+    gif.offset += items.length;
+    if (items.length < 24) gif.done = true;
+    if (!items.length && !grid.querySelector("img")) grid.append(h("div", { class: "empty" }, "No GIFs found."));
+    for (const g of items) {
+      const im = g.images || {};
+      const prev = (im.fixed_width || {});
+      const clip = (im.original_mp4 || {}).mp4 || (im.fixed_height || {}).mp4;
+      if (!clip) continue;
+      const img = h("img", { loading: "lazy", alt: g.title || "GIF", src: prev.webp || prev.url, title: g.title || "" });
+      img.style.aspectRatio = (prev.width || 200) + " / " + (prev.height || 200);
+      img.onclick = () => sendGif(clip);
+      // two columns, each GIF goes under the shorter one, so the list only ever grows downward
+      const col = gif.hs[0] <= gif.hs[1] ? 0 : 1;
+      gif.hs[col] += (+prev.height || 200) / (+prev.width || 200);
+      grid.querySelectorAll(".gcol")[col]?.append(img);
+    }
+  } catch (e) {
+    if (seq === gif.seq && !grid.querySelector("img")) grid.append(h("div", { class: "empty" }, "Couldn\u2019t reach GIPHY. Check your connection."));
+    console.error("gif search failed", e);
+  } finally { gif.busy = false; }
+}
+let gifTimer = 0;
+$("gifq").oninput = () => { clearTimeout(gifTimer); gifTimer = setTimeout(() => prefs.giphyKey && gifSearch($("gifq").value), 350); };
+$("gifgrid").onscroll = (e) => { const g = e.target; if (g.scrollTop + g.clientHeight > g.scrollHeight - 300) gifMore(); };
+async function sendGif(url) {
+  if (!current) return;
+  const to = current.jid;
+  $("stickers").hidden = true;
+  playSfx("send");
+  toast("Sending GIF\u2026");
+  const r = await call({ cmd: "send_gif", to, url });
+  if (r.ok) { if (r.message) onMessage(r.message); } else toast("GIF failed: " + r.error);
+}
 
 $("sadd").onclick = async () => {
   const paths = await pickFiles({ filters: [{ name: "WebP stickers", extensions: ["webp"] }] });
@@ -1574,6 +1874,7 @@ function autosize() {
 }
 $("input").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+  if (!prefs.enterSends && !e.ctrlKey) return; // "Ctrl+Enter to send" mode: plain Enter makes a new line
   if (!$("mentions").hidden && mentionList.length) return; // the @mention picker owns Enter while open
   e.preventDefault();
   $("composer").onsubmit({ preventDefault() {} });
@@ -1601,6 +1902,7 @@ const TYPING_TTL = 8000;  // WhatsApp refreshes "composing" every few seconds; e
 const typing = new Map(); // chat jid -> Map(user jid -> {media, timer})
 
 function typingLabel(c) {
+  if (!prefs.showTyping) return "";
   const t = typing.get(c.jid);
   if (!t || !t.size) return "";
   const users = [...t.entries()];
@@ -2173,33 +2475,181 @@ const freakRow = () => {
 };
 const closeRow = () => switchRow("Hide to tray when closing", "Off: the close button quits WaChat completely, so you stop receiving messages.", prefs.closeHides, (v) => setPref("closeHides", v));
 
-function openSettings() {
+// ---- settings: one window with tabs ----
+let settingsTab = "appearance";
+const SETTINGS_TABS = [
+  ["appearance", "Appearance"], ["sound", "Sound"], ["chat", "Chat"],
+  ["notifications", "Notifications"], ["privacy", "Privacy"], ["app", "App"],
+];
+
+function testNotification() {
+  const m = { kind: "text", text: "This is what a new message looks like.", is_group: false };
+  const c = { jid: current ? current.jid : "", name: "WaChat" };
+  if (prefs.notifStyle === "custom") showToast({ ...c, jid: c.jid }, m, { noChat: true }).catch((e) => toast("Could not show it: " + e));
+  else window.__TAURI__.core.invoke("notify", { title: "WaChat", body: m.text, chat: "" }).catch((e) => toast("Could not show it: " + e));
+}
+
+function selectRow(title, sub, options, value, onChange) {
+  const sel = h("select", { class: "isel" }, options.map(([v, t]) => h("option", { value: v, selected: String(v) === String(value) }, t)));
+  sel.onchange = () => onChange(sel.value);
+  return h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, title), sub ? h("small", {}, sub) : null), sel);
+}
+function sliderRow(title, sub, min, max, step, value, fmt, onChange) {
+  const val = h("span", { class: "bv" }, fmt(value));
+  const rng = h("input", { type: "range", min, max, step, value, class: "rng" });
+  rng.oninput = () => { val.textContent = fmt(+rng.value); onChange(+rng.value); };
+  return h("div", { class: "sslide" }, h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, title), sub ? h("small", {}, sub) : null), val), rng);
+}
+
+function settingsPage(tab) {
   const fx = WaTheme.fx;
-  const cards = h("div", { class: "tcards" }, WaTheme.THEMES.map((t) => {
-    const c = h("button", { type: "button", class: "tcard" + (t.id === WaTheme.current ? " sel" : ""), title: t.name },
-      h("span", { class: "tsw", style: "background:" + t.swatch }), h("span", {}, t.name));
-    c.onclick = () => { WaTheme.set(t.id); openSettings(); };
-    return c;
-  }));
-  const blur = h("input", { type: "range", min: 6, max: 48, step: 1, value: fx.blur, class: "rng", disabled: !fx.glass });
-  const blurVal = h("span", { class: "bv" }, fx.blur + " px");
-  blur.oninput = () => { WaTheme.setFx("blur", +blur.value); blurVal.textContent = blur.value + " px"; };
-  const ref = switchRow("Refraction", "Bends what is behind the glass at its edges. Experimental, uses more GPU.", fx.refract, (v) => WaTheme.setFx("refract", v));
-  const aur = switchRow("Animated background", "Slowly drifting colour glow behind the glass. Pauses when the window is unfocused.", fx.aurora, (v) => WaTheme.setFx("aurora", v));
-  const glass = switchRow("Liquid glass", "Frosted translucent surfaces with a bright rim. Off by default to save GPU.", fx.glass, (v) => { WaTheme.setFx("glass", v); openSettings(); });
-  const rcpt = switchRow("Send read receipts", "When off, people don\u2019t see when you read their messages. Your phone\u2019s own setting is separate.", sendReceipts, (v) => setReceipts(v));
-  const fpsSel = h("select", { class: "isel", onchange: () => WaTheme.setFx("fps", +fpsSel.value) }, [[12, "Battery saver (12 fps)"], [24, "Smooth (24 fps)"], [60, "Full (60 fps)"]].map(([v, t]) => h("option", { value: v, selected: v === fx.fps }, t)));
-  const fpsRow = h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Background frame rate"), h("small", {}, "Lower = much less GPU. The drift is slow, so 12 looks the same")), fpsSel);
-  const glassOpts = h("div", { class: fx.glass ? "gopts" : "gopts off" }, ref, aur, fpsRow, h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Blur strength"), h("small", {}, "Higher looks frostier and costs more")), blurVal), blur);
-  openModal(h("h2", {}, "Settings"),
-    h("div", { class: "ssec" }, "Appearance"), cards,
-    h("div", { class: "ssec" }, "Glass"), glass, glassOpts,
-    h("div", { class: "ssec" }, "Chat background"), backgroundControls(),
-    h("div", { class: "ssec" }, "Window"), closeRow(),
-    h("div", { class: "ssec" }, "Privacy"), rcpt);
-  $("mbox").className = "mbox wide";
+  const sec = (t) => h("div", { class: "ssec" }, t);
+  switch (tab) {
+    case "appearance": {
+      const cards = h("div", { class: "tcards" }, WaTheme.THEMES.map((t) => {
+        const c = h("button", { type: "button", class: "tcard" + (t.id === WaTheme.current ? " sel" : ""), title: t.name },
+          h("span", { class: "tsw", style: "background:" + t.swatch }), h("span", {}, t.name));
+        c.onclick = () => { WaTheme.set(t.id); openSettings(); };
+        return c;
+      }));
+      const blur = h("input", { type: "range", min: 6, max: 48, step: 1, value: fx.blur, class: "rng", disabled: !fx.glass });
+      const blurVal = h("span", { class: "bv" }, fx.blur + " px");
+      blur.oninput = () => { WaTheme.setFx("blur", +blur.value); blurVal.textContent = blur.value + " px"; };
+      const ref = switchRow("Refraction", "Bends what is behind the glass at its edges. Experimental, uses more GPU.", fx.refract, (v) => WaTheme.setFx("refract", v));
+      const aur = switchRow("Animated background", "Slowly drifting colour glow behind the glass. Pauses when the window is unfocused.", fx.aurora, (v) => WaTheme.setFx("aurora", v));
+      const glass = switchRow("Liquid glass", "Frosted translucent surfaces with a bright rim. Off by default to save GPU.", fx.glass, (v) => { WaTheme.setFx("glass", v); openSettings(); });
+      const fpsSel = h("select", { class: "isel", onchange: () => WaTheme.setFx("fps", +fpsSel.value) }, [[12, "Battery saver (12 fps)"], [24, "Smooth (24 fps)"], [60, "Full (60 fps)"]].map(([v, t]) => h("option", { value: v, selected: v === fx.fps }, t)));
+      const fpsRow = h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Background frame rate"), h("small", {}, "Lower = much less GPU. The drift is slow, so 12 looks the same")), fpsSel);
+      const glassOpts = h("div", { class: fx.glass ? "gopts" : "gopts off" }, ref, aur, fpsRow, h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Blur strength"), h("small", {}, "Higher looks frostier and costs more")), blurVal), blur);
+      return [sec("Theme"), cards, sec("Glass"), glass, glassOpts, sec("Chat background"), backgroundControls(),
+        sec("Text and spacing"),
+        sliderRow("Message text size", "How big the words inside bubbles are", 12, 20, 1, prefs.msgSize, (v) => v + " px", (v) => setPref("msgSize", v)),
+        switchRow("Compact messages", "Tighter spacing between bubbles, so more fits on screen.", prefs.compact, (v) => setPref("compact", v)),
+        switchRow("Reduce animations", "Turns off pop-ins, springs and the send effects. Easier on the GPU and on the eyes.", prefs.reduceMotion, (v) => setPref("reduceMotion", v))];
+    }
+    case "sound": {
+      const play = (kind) => h("button", { type: "button", class: "ghost sbtn", onclick: () => Sfx.play(kind, prefs.sfxStyle, prefs.sfxVol) }, kind === "send" ? "\u25B6 Send" : "\u25B6 Receive");
+      const dndNote = prefs.dnd ? h("div", { class: "dndnote" },
+        h("span", {}, "Do not disturb is on, so incoming messages are silent."),
+        h("button", { type: "button", class: "ghost", onclick: () => { setPref("dnd", false); openSettings(); } }, "Turn it off")) : null;
+      return [dndNote, sec("Sound effects"),
+        switchRow("Message sounds", "Play a short sound when you send or receive a message.", prefs.sfx, (v) => { setPref("sfx", v); openSettings(); }),
+        h("div", { class: prefs.sfx ? "gopts" : "gopts off" },
+          sliderRow("Volume", "", 0, 1, 0.05, prefs.sfxVol, (v) => Math.round(v * 100) + "%", (v) => setPref("sfxVol", v)),
+          selectRow("Sound style", "", Object.entries(Sfx.STYLES).map(([k, s]) => [k, s.name]), prefs.sfxStyle, (v) => { setPref("sfxStyle", v); Sfx.play("send", v, prefs.sfxVol); }),
+          switchRow("When I send", "", prefs.sfxSend, (v) => setPref("sfxSend", v)),
+          switchRow("When I receive", "Skipped while Do not disturb is on.", prefs.sfxRecv, (v) => setPref("sfxRecv", v)),
+          h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Preview")), h("span", { class: "sbtns" }, play("send"), play("recv"))))];
+    }
+    case "chat":
+      return [sec("Writing"),
+        switchRow("Press Enter to send", "Off: Enter adds a new line and Ctrl+Enter sends.", prefs.enterSends, (v) => setPref("enterSends", v)),
+        sec("Display"),
+        selectRow("Clock", "How times look in the chat list", [["auto", "Match Windows"], ["12", "12-hour"], ["24", "24-hour"]], prefs.clock, (v) => { setPref("clock", v); renderChats(); }),
+        switchRow("Show when others are typing", "The little typing chip in the text box and \u201Ctyping\u2026\u201D in the chat list.", prefs.showTyping, (v) => { setPref("showTyping", v); renderChats(); updateTypingBar(); })];
+    case "notifications":
+      return [sec("Desktop notifications"),
+        switchRow("Show notifications", "A popup for new messages while the app is hidden or in the background. Do not disturb is in the profile menu (your picture, top right).", prefs.notifs, (v) => setPref("notifs", v)),
+        switchRow("Show message text", "Off: the popup only says \u201CNew message\u201D, with the chat name.", prefs.notifText, (v) => setPref("notifText", v)),
+        sec("Popup style"),
+        selectRow("Style", "WaChat popups have a reply box and match your theme. Windows notifications use the system look and its notification history.", [["custom", "WaChat popup"], ["windows", "Windows notification"]], prefs.notifStyle, (v) => { setPref("notifStyle", v); openSettings(); }),
+        h("div", { class: prefs.notifStyle === "custom" ? "gopts" : "gopts off" },
+          selectRow("Corner", "", [["br", "Bottom right"], ["tr", "Top right"], ["bl", "Bottom left"], ["tl", "Top left"]], prefs.toastCorner, (v) => setPref("toastCorner", v)),
+          sliderRow("Stays for", "Hover a popup to keep it open.", 3, 20, 1, prefs.toastSecs, (v) => v + " s", (v) => setPref("toastSecs", v))),
+        h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Try it"), h("small", {}, "Sends a sample notification now.")),
+          h("button", { type: "button", class: "ghost", onclick: () => testNotification() }, "Send test"))];
+    case "privacy":
+      return [sec("Privacy"),
+        switchRow("Send read receipts", "When off, people don\u2019t see when you read their messages. Your phone\u2019s own setting is separate.", sendReceipts, (v) => setReceipts(v)),
+        switchRow("Blur message previews", "Hides the last-message line in the chat list until you hover it. Handy when someone is looking over your shoulder.", prefs.blurPreviews, (v) => setPref("blurPreviews", v))];
+    case "app": {
+      const keys = [["Ctrl K", "Search chats"], ["Ctrl B", "Show or hide the chat list"], ["Alt \u2190 / \u2192", "Back and forward"], ["Enter", prefs.enterSends ? "Send" : "New line (Ctrl+Enter sends)"], ["Shift Enter", "New line"], ["Esc", "Close panels and dialogs"]];
+      return [sec("Updates"),
+        switchRow("Check for updates", "Looks at this project's GitHub releases when the app starts and every few hours. Only the version number is compared.", prefs.updateCheck, (v) => setPref("updateCheck", v)),
+        updateRow(),
+        sec("Window"), closeRow(),
+        sec("Keyboard shortcuts"),
+        h("div", { class: "keys" }, keys.map(([k, d]) => h("div", { class: "krow" }, h("kbd", {}, k), h("span", {}, d)))),
+        sec("Reset"),
+        h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Reset these settings"), h("small", {}, "Sounds, chat, notification and privacy options go back to their defaults. Themes and backgrounds stay.")),
+          h("button", { type: "button", class: "ghost", onclick: () => { for (const k of Object.keys(PREF_DEFAULTS)) if (k !== "freakChats" && k !== "dnd") setPref(k, PREF_DEFAULTS[k]); renderChats(); openSettings(); toast("Settings reset"); } }, "Reset"))];
+    }
+  }
+  return [];
+}
+
+function openSettings(tab) {
+  if (typeof tab === "string") settingsTab = tab;
+  const bar = h("div", { class: "stabs", role: "tablist" }, SETTINGS_TABS.map(([id, name]) =>
+    h("button", { type: "button", class: "stab" + (id === settingsTab ? " on" : ""), role: "tab", onclick: () => openSettings(id) }, name)));
+  openModal(h("h2", {}, "Settings"), bar, h("div", { class: "spage" }, settingsPage(settingsTab)));
+  $("mbox").className = "mbox wide settings";
 }
 $("setbtn").onclick = openSettings;
+
+// ---- update check: asks GitHub for the latest release of this project (no account, nothing sent but the request) ----
+const REPO = "BibhasAdh/WaChat";
+const upd = { state: "idle", current: "", latest: null, error: "" }; // state: idle | checking | uptodate | available | none | error
+// Tags come in any style ("v1.2", "Release_1.2", "1.2.0"): use the first dotted number in them.
+const verParts = (v) => (String(v).match(/\d+(?:\.\d+)*/)?.[0] || "0").split(".").map((x) => parseInt(x, 10) || 0);
+function isNewer(a, b) { // is version a newer than b?
+  const x = verParts(a), y = verParts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0; }
+  return false;
+}
+async function checkUpdates(manual) {
+  if (upd.state === "checking") return;
+  if (!manual && !prefs.updateCheck) return;
+  upd.state = "checking"; upd.error = "";
+  try {
+    upd.current = upd.current || (await window.__TAURI__.app.getVersion());
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } });
+    if (res.status === 404) { upd.state = "none"; upd.latest = null; }
+    else if (!res.ok) throw new Error(res.status === 403 ? "GitHub is limiting requests right now, try later" : "GitHub answered " + res.status);
+    else {
+      const j = await res.json();
+      upd.latest = { tag: j.tag_name || "", name: j.name || j.tag_name || "", notes: j.body || "", url: j.html_url || `https://github.com/${REPO}/releases`, date: j.published_at || "" };
+      upd.state = upd.latest.tag && isNewer(upd.latest.tag, upd.current) ? "available" : "uptodate";
+    }
+  } catch (e) { upd.state = "error"; upd.error = e.message || String(e); console.error("update check failed", e); }
+  paintUpdate();
+  if (document.querySelector(".settings") && settingsTab === "app") openSettings(); // refresh the status line
+}
+function updateWanted() { // show the badge unless that version was skipped
+  return upd.state === "available" && localStorage.getItem("wachat-update-skip") !== upd.latest.tag;
+}
+function paintUpdate() {
+  const b = $("tb-update");
+  b.hidden = !updateWanted();
+  if (!b.hidden) b.title = "Update available: " + upd.latest.tag;
+}
+function openUpdate() {
+  const l = upd.latest;
+  if (!l) return;
+  const notes = l.notes.trim().slice(0, 900) || "No release notes.";
+  const go = () => { window.__TAURI__.core.invoke("open_url", { url: l.url }).catch((e) => toast("Could not open the page: " + e)); closeModal(); };
+  openModal(h("h2", {}, "Update available"),
+    h("p", { class: "dim", style: "margin:0 0 10px" }, `You have ${upd.current}. The latest release is ${l.tag}${l.date ? " (" + new Date(l.date).toLocaleDateString() + ")" : ""}.`),
+    h("pre", { class: "relnotes" }, notes),
+    h("div", { class: "updbtns" },
+      h("button", { type: "button", class: "ghost primary", onclick: go }, "Open the release page"),
+      h("button", { type: "button", class: "ghost", onclick: () => { localStorage.setItem("wachat-update-skip", l.tag); paintUpdate(); closeModal(); toast("Skipped " + l.tag); } }, "Skip this version"),
+      h("button", { type: "button", class: "ghost", onclick: closeModal }, "Later")));
+}
+$("tb-update").onclick = openUpdate;
+setTimeout(() => checkUpdates(false), 6000);
+setInterval(() => checkUpdates(false), 6 * 3600 * 1000);
+function updateRow() {
+  const s = upd.state, cur = upd.current ? "Version " + upd.current + ". " : "";
+  const line = s === "checking" ? "Checking\u2026"
+    : s === "available" ? `${cur}${upd.latest.tag} is available.`
+    : s === "uptodate" ? `${cur}You are up to date.`
+    : s === "none" ? `${cur}No releases have been published yet.`
+    : s === "error" ? `${cur}Could not check: ${upd.error}`
+    : cur + "Not checked yet.";
+  return h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "WaChat updates"), h("small", {}, line)),
+    s === "available" ? h("button", { type: "button", class: "ghost", onclick: openUpdate }, "View") : h("button", { type: "button", class: "ghost", onclick: () => { localStorage.removeItem("wachat-update-skip"); checkUpdates(true); } }, "Check now"));
+}
 // ---- window controls (custom title bar) ----
 (() => {
   const w = window.__TAURI__?.window?.getCurrentWindow?.();

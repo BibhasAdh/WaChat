@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -260,6 +261,18 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"message": m})
+	case "send_gif":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		m, err := sendGif(ctx, jid, c.URL)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
 	case "my_photo":
 		// Change (Path) or remove (empty Path) your own profile picture.
 		if wa.Store.ID == nil {
@@ -288,6 +301,20 @@ func runCommand(ctx context.Context, c command) {
 		go prewarmStickers(context.Background(), list[:min(len(list), 30)]) // newest first, capped
 	case "add_sticker":
 		dst, err := addSticker(c.Path)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"stickers": listStickers()})
+		go prewarmStickers(context.Background(), []string{dst})
+	case "add_sticker_data":
+		// A sticker the UI made itself (from a photo or a GIF), sent as base64 WebP.
+		data, derr := base64.StdEncoding.DecodeString(c.Data)
+		if derr != nil {
+			fail(derr)
+			return
+		}
+		dst, err := addStickerBytes(data)
 		if err != nil {
 			fail(err)
 			return
@@ -512,7 +539,7 @@ func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw [
 		return "image", i.GetCaption(), &mediaMeta{Mime: i.GetMimetype(), W: int(i.GetWidth()), H: int(i.GetHeight()), Size: i.GetFileLength()}, i.GetJPEGThumbnail(), mk(i)
 	case m.GetVideoMessage() != nil:
 		v := m.GetVideoMessage()
-		return "video", v.GetCaption(), &mediaMeta{Mime: v.GetMimetype(), W: int(v.GetWidth()), H: int(v.GetHeight()), Dur: int(v.GetSeconds()), Size: v.GetFileLength()}, v.GetJPEGThumbnail(), mk(v)
+		return "video", v.GetCaption(), &mediaMeta{Mime: v.GetMimetype(), W: int(v.GetWidth()), H: int(v.GetHeight()), Dur: int(v.GetSeconds()), Gif: v.GetGifPlayback(), Size: v.GetFileLength()}, v.GetJPEGThumbnail(), mk(v)
 	case m.GetAudioMessage() != nil:
 		a := m.GetAudioMessage()
 		return "audio", "", &mediaMeta{Mime: a.GetMimetype(), Dur: int(a.GetSeconds()), Size: a.GetFileLength()}, nil, mk(a)
@@ -635,6 +662,8 @@ func handleEvent(ctx context.Context, evt any) {
 		resolveName(ctx, v.Info.Chat, v.Info.PushName, v.Info.IsFromMe)
 		fillMentionNames(ctx, &m)
 		emitMessage(m)
+	case *events.UndecryptableMessage:
+		handleUnavailable(ctx, v)
 	}
 }
 
@@ -762,6 +791,15 @@ func selfName() string {
 // rowFromEvent turns a decoded WhatsApp message into the row we cache. ok=false for kinds we do not show.
 func rowFromEvent(v *events.Message) (msgRow, bool) {
 	kind, text, meta, thumb, raw := extract(v.Message)
+	// One-time photos/videos/voice notes are meant to be seen once, on the phone. Keep only a
+	// placeholder: no thumbnail and no download info, so the picture can never be opened or saved here.
+	if v.IsViewOnce && (kind == "image" || kind == "video" || kind == "audio") {
+		mime := ""
+		if meta != nil {
+			mime = meta.Mime
+		}
+		kind, text, meta, thumb, raw = "viewonce", "", &mediaMeta{Mime: mime}, nil, nil
+	}
 	if kind == "" {
 		return msgRow{}, false
 	}

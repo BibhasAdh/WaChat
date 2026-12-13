@@ -66,6 +66,7 @@ type mediaMeta struct {
 	W    int    `json:"w,omitempty"`
 	H    int    `json:"h,omitempty"`
 	Anim bool   `json:"anim,omitempty"`
+	Gif  bool   `json:"gif,omitempty"` // a video sent as a looping GIF
 	Dur  int    `json:"dur,omitempty"`
 	Size uint64 `json:"size,omitempty"`
 }
@@ -106,6 +107,8 @@ func preview(m msgRow) string {
 		return "[video]"
 	case "audio":
 		return "[voice message]"
+	case "viewonce":
+		return "[one-time " + oneTimeWord(m.Media) + "]"
 	case "document":
 		return "[file]"
 	}
@@ -413,4 +416,20 @@ func getTranscript(chat, id string) (string, bool) {
 
 func putTranscript(chat, id, text string) {
 	_, _ = db.Exec(`INSERT OR REPLACE INTO transcripts(chat,id,text) VALUES(?,?,?)`, chat, id, text)
+}
+
+// oneTimeWord names what a one-time message holds, from the mime type we kept.
+func oneTimeWord(m *mediaMeta) string {
+	if m != nil {
+		switch {
+		case strings.HasPrefix(m.Mime, "video/"):
+			return "video"
+		case strings.HasPrefix(m.Mime, "audio/"):
+			return "voice message"
+		}
+	}
+	if m == nil || m.Mime == "" {
+		return "photo or video" // the phone only told us that something one-time arrived
+	}
+	return "photo"
 }
