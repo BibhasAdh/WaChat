@@ -1,0 +1,2329 @@
+"use strict";
+const { invoke, convertFileSrc } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+const chats = new Map(); // jid -> {jid,name,last,ts,unread}
+let current = null;     // chat object
+let curMsgs = [];       // messages of the open chat, oldest first
+let nextId = 1;
+const pending = new Map();
+
+// Send a command to the core and resolve with its reply.
+function call(o) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, resolve);
+    invoke("core_send", { line: JSON.stringify({ id, ...o }) }).catch((e) => { pending.delete(id); reject(e); });
+  });
+}
+
+const show = (app) => { $("pair").hidden = app; $("app").hidden = !app; };
+const display = (c) => c.name || c.jid.split("@")[0];
+
+let toastTimer;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3500);
+}
+
+const LABELS = { sticker: "[sticker]", image: "[image]", video: "[video]", audio: "[voice message]", document: "[file]" };
+const label = (m) => (m.text ? mentionText(m) : LABELS[m.kind] || "");
+
+// ---- seen indicators ------------------------------------------------------
+
+const groupSize = new Map(); // group jid -> number of other members
+
+// DMs: one grey tick = sent, two = delivered, two blue = read.
+// Groups: blue when everyone has read it, otherwise "read/total"; click for the list.
+function tickState(m) {
+  const dlv = m.dlv || 0, rd = m.rd || 0;
+  if (!m.is_group) return { text: dlv ? "\u2713\u2713" : "\u2713", read: rd > 0 };
+  const total = groupSize.get(m.chat) || Infinity;
+  if (rd >= total) return { text: "\u2713\u2713", read: true };
+  const text = dlv >= total ? "\u2713\u2713" : "\u2713";
+  return { text: rd ? `${text} ${rd}/${Number.isFinite(total) ? total : "?"}` : text, read: false };
+}
+
+function tickEl(m) {
+  const t = document.createElement("div");
+  const st = tickState(m);
+  t.className = "tick" + (st.read ? " read" : "") + (m.is_group ? " grp" : "");
+  t.textContent = st.text;
+  if (m.is_group) { t.title = "Click to see who has seen this"; t.onclick = (e) => { e.stopPropagation(); showReceipts(m); }; }
+  return t;
+}
+
+// The seen marker lives only on our most recent message in the chat: if that one was seen, so were
+// the ones before it. Called whenever messages are rendered, added, confirmed or get receipts.
+function updateTicks() {
+  const box = $("msgs");
+  let last = -1;
+  for (let i = curMsgs.length - 1; i >= 0; i--) if (curMsgs[i].from_me) { last = i; break; }
+  for (let i = 0; i < curMsgs.length; i++) {
+    const m = curMsgs[i];
+    if (!m.from_me) continue;
+    const el = box.children[i];
+    if (!el) continue;
+    const old = el.querySelector(".tick");
+    if (i !== last) { old?.remove(); continue; }
+    // The last own message always carries a tick row (invisible until it is sent) so the space under it is
+    // reserved from the start: "sent" turning into "seen" then never changes the layout.
+    const unsent = !m.id || m.pending || String(m.id).startsWith("tmp-");
+    const t = tickEl(m);
+    if (unsent) t.classList.add("ph");
+    if (old) old.replaceWith(t); else el.appendChild(t);
+  }
+}
+const refreshTick = () => updateTicks();
+async function showReceipts(m) {
+  const r = await call({ cmd: "receipts", chat: m.chat, msg_id: m.id });
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" });
+  const seen = (r.receipts || []).filter((x) => x.type === "read");
+  const got = (r.receipts || []).filter((x) => x.type !== "read");
+  const total = groupSize.get(m.chat);
+  const card = document.createElement("div");
+  card.className = "card";
+  const section = (title, list) => {
+    const h = document.createElement("h4"); h.textContent = `${title} (${list.length})`; card.appendChild(h);
+    if (!list.length) { const n = document.createElement("div"); n.className = "none"; n.textContent = "Nobody yet"; card.appendChild(n); }
+    for (const x of list) {
+      const row = document.createElement("div"); row.className = "row";
+      row.innerHTML = "<span></span><span></span>";
+      row.firstChild.textContent = nameOf(x.user); row.lastChild.textContent = when(x.ts);
+      card.appendChild(row);
+    }
+  };
+  const h = document.createElement("h3");
+  h.textContent = "Message info" + (total ? ` \u00B7 ${total} member${total === 1 ? "" : "s"}` : "");
+  card.appendChild(h);
+  section("Read by", seen);
+  section("Delivered to", got);
+  const box = $("rcpt");
+  box.replaceChildren(card);
+  box.hidden = false;
+  box.onclick = (e) => { if (e.target === box) box.hidden = true; };
+}
+
+// ---- replies ---------------------------------------------------------------
+
+const selfUsers = new Set();     // our own phone-number / LID user parts
+const pushNames = new Map();     // user part -> display name learned from messages
+let replyTo = null;              // message currently being replied to
+
+const userPart = (jid) => (jid || "").split("@")[0].split(":")[0];
+
+function learn(m) {
+  if (m.push_name && !m.from_me && m.sender) pushNames.set(userPart(m.sender), m.push_name);
+}
+
+function nameOf(jid) {
+  const u = userPart(jid);
+  if (selfUsers.has(u)) return "You";
+  return pushNames.get(u) || chats.get(u + "@s.whatsapp.net")?.name || u || "Unknown";
+}
+
+function quoteEl(r) {
+  const q = document.createElement("div");
+  q.className = "quote";
+  q.innerHTML = "<b></b><span></span>";
+  q.firstChild.textContent = nameOf(r.sender);
+  q.lastChild.textContent = r.text || LABELS[r.kind] || "Message";
+  q.onclick = () => {
+    const el = [...$("msgs").children].find((x) => x.dataset.id === r.id);
+    if (!el) return toast("Original message is not loaded");
+    // Scroll only the message list. scrollIntoView() would also scroll the clipped app frame and shove the whole UI up.
+    const box = $("msgs"), er = el.getBoundingClientRect(), br = box.getBoundingClientRect();
+    box.scrollTo({ top: Math.max(0, box.scrollTop + (er.top - br.top) - (br.height - er.height) / 2), behavior: "smooth" });
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  };
+  return q;
+}
+
+function addReplyBtn(d, m) {
+  if (!m.id || m.pending || String(m.id).startsWith("tmp-") || d.querySelector(".mact")) return;
+  // Reply / Delete slide out from behind the bubble on right-click (see the contextmenu handler below).
+  const mk = (cls, title, label, fn) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "abtn " + cls; b.title = title; b.tabIndex = -1;
+    b.innerHTML = `<i></i><span></span>`; b.firstChild.textContent = label; b.lastChild.textContent = title;
+    b.onclick = (e) => { e.stopPropagation(); closeActions(); fn(); };
+    return b;
+  };
+  const box = document.createElement("div");
+  box.className = "mact";
+  const btns = [mk("a-reply", "Reply", "\u21A9", () => setReply(m))];
+  if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "\u2B07", () => saveMedia(m)));
+  btns.push(mk("a-del", "Delete", "\u{1F5D1}", () => askDelete(m)));
+  box.append(...btns);
+  d.appendChild(box);
+}
+
+let actsOpen = null; // the bubble whose Reply/Delete are showing
+async function saveMedia(m) {
+  const r = await call({ cmd: "media", chat: m.chat, msg_id: m.id }); // downloads it first if needed
+  if (!r.ok) return toast("Could not download: " + r.error);
+  const ext = (r.path.match(/\.([A-Za-z0-9]{1,5})$/) || [])[1] || "jpg";
+  const dest = await window.__TAURI__.dialog.save({ defaultPath: `${m.kind}-${String(m.id).slice(0, 8)}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+  if (!dest) return;
+  const s = await call({ cmd: "save_media", chat: m.chat, msg_id: m.id, path: dest });
+  toast(s.ok ? "Saved" : "Could not save: " + s.error);
+}
+
+function closeActions() {
+  if (!actsOpen) return;
+  actsOpen.classList.remove("acts");
+  actsOpen.querySelectorAll(".abtn").forEach((b) => (b.tabIndex = -1));
+  actsOpen = null;
+}
+$("msgs").addEventListener("contextmenu", (e) => {
+  const d = e.target.closest(".m");
+  if (!d || !d.querySelector(".mact")) return;
+  e.preventDefault();
+  const was = d.classList.contains("acts");
+  closeActions();
+  if (!was) { d.classList.add("acts"); d.querySelectorAll(".abtn").forEach((b) => (b.tabIndex = 0)); actsOpen = d; }
+});
+document.addEventListener("pointerdown", (e) => { if (actsOpen && !(e.target.closest && e.target.closest(".mact"))) closeActions(); }, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeActions(); });
+$("msgs").addEventListener("scroll", closeActions, { passive: true });
+
+const EVERYONE_WINDOW = 2 * 24 * 3600; // WhatsApp lets you delete for everyone for about two days
+function askDelete(m) {
+  const c = current;
+  if (!c || !m.id) return;
+  const canEveryone = m.from_me && Date.now() / 1000 - m.ts < EVERYONE_WINDOW;
+  const go = async (everyone) => {
+    closeModal();
+    const r = await call({ cmd: "delete_msg", chat: c.jid, msg_id: m.id, value: everyone });
+    if (!r.ok) toast("Could not delete: " + r.error);
+  };
+  const row = (label, everyone) => h("button", { type: "button", class: "irow-danger", onclick: () => go(everyone) }, label);
+  openModal(h("h2", {}, "Delete message?"),
+    h("p", { class: "dim", style: "margin:0 0 12px" }, canEveryone ? "Delete for everyone removes it from their chat too." : m.from_me ? "It is too old to delete for everyone, so only your copy can be removed." : "This only removes it from this app; the sender and others still see it."),
+    iCard(row("Delete for me", false), canEveryone ? row("Delete for everyone", true) : null),
+    h("div", { class: "igap" }),
+    iCard(h("button", { type: "button", class: "irow-accent", onclick: closeModal }, "Cancel")));
+  $("mbox").className = "mbox ios";
+}
+
+function removeMessage(chat, id) {
+  if (!current || current.jid !== chat) return;
+  const i = curMsgs.findIndex((y) => y.id === id);
+  if (i < 0) return;
+  const wasImg = curMsgs[i].kind === "image";
+  curMsgs.splice(i, 1);
+  $("msgs").children[i]?.remove();
+  if (wasImg) regroupAlbums();
+  if (replyTo && replyTo.id === id) clearReply?.();
+}
+
+function setReply(m) {
+  replyTo = m;
+  $("rname").textContent = m.from_me ? "You" : (m.push_name || nameOf(m.sender));
+  $("rtext").textContent = label(m) || "Message";
+  $("replybar").hidden = false;
+  $("input").focus();
+}
+
+function clearReply() { replyTo = null; $("replybar").hidden = true; }
+$("rclose").onclick = clearReply;
+
+function fmtSize(n) {
+  if (!n) return "";
+  return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + " KB" : (n / 1048576).toFixed(1) + " MB";
+}
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+function chatFor(jid) {
+  let c = chats.get(jid);
+  if (!c) { c = { jid, name: "", last: "", ts: 0, unread: 0 }; chats.set(jid, c); }
+  return c;
+}
+
+// ---- avatars ----------------------------------------------------------------
+
+const avatarURL = new Map();   // jid -> asset url, or "" when the chat has no (visible) picture
+const avatarState = new Map(); // jid -> "loading" | time of last failure
+
+const hue = (s) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h % 360; };
+const initial = (n) => ([...n.trim()][0] || "?").toUpperCase();
+
+// Picture if we have one, otherwise a colored circle with an initial (or a group glyph).
+function paintAvatar(el, c) {
+  const url = avatarURL.get(c.jid);
+  el.replaceChildren();
+  if (url) {
+    const i = document.createElement("img");
+    i.src = url; i.alt = ""; i.draggable = false;
+    el.style.background = "none";
+    el.appendChild(i);
+  } else {
+    el.style.background = `hsl(${hue(c.jid)} 45% 40%)`;
+    el.textContent = c.jid.endsWith("@g.us") ? "\u{1F465}" : initial(display(c));
+  }
+}
+
+function paintHeader() {
+  const h = $("hav");
+  h.hidden = !current;
+  if (current) paintAvatar(h, current);
+}
+
+// Ask the core for a picture. The core serves its disk cache without touching the network;
+// failures (for example while still connecting) are retried after 30 s or once we are online.
+function requestAvatar(c) {
+  if (avatarURL.has(c.jid)) return;
+  const st = avatarState.get(c.jid);
+  if (st === "loading" || (typeof st === "number" && Date.now() - st < 30000)) return;
+  avatarState.set(c.jid, "loading");
+  call({ cmd: "avatar", chat: c.jid }).then((r) => {
+    if (!r.ok) { avatarState.set(c.jid, Date.now()); return; }
+    avatarState.delete(c.jid);
+    avatarURL.set(c.jid, r.path ? convertFileSrc(r.path) : "");
+    renderChats();
+    if (c === current) paintHeader();
+    for (const el of avatarEls.get(c.jid) || []) el.isConnected ? paintAvatar(el, el._c) : avatarEls.get(c.jid).delete(el);
+  }).catch(() => avatarState.set(c.jid, Date.now()));
+}
+
+// Only chats scrolled into view ask for pictures, so we never request hundreds at once.
+const chatLazy = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    chatLazy.unobserve(e.target);
+    requestAvatar(e.target._chat);
+  }
+}, { root: $("chats"), rootMargin: "200px" });
+
+// Small avatar beside incoming messages (shown on the last message of a run from the same person).
+const bareJid = (j) => (j || "").replace(/:\d+@/, "@");
+const avatarEls = new Map(); // jid -> message avatar elements showing (or waiting for) that picture
+const msgLazy = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    msgLazy.unobserve(e.target);
+    requestAvatar(e.target._c);
+  }
+}, { root: $("msgs"), rootMargin: "300px" });
+
+function mavEl(m) {
+  const el = document.createElement("div");
+  el.className = "av mav";
+  const jid = bareJid(m.is_group ? m.sender : m.chat);
+  el._c = { jid, name: m.is_group ? (m.push_name || nameOf(jid)) : (chats.get(m.chat)?.name || m.push_name || "") };
+  paintAvatar(el, el._c);
+  let set = avatarEls.get(jid);
+  if (!set) avatarEls.set(jid, (set = new Set()));
+  set.add(el);
+  if (!avatarURL.has(jid)) msgLazy.observe(el);
+  return el;
+}
+
+const senderKey = (m) => (m.from_me ? "me" : m.is_group ? userPart(m.sender) : m.chat);
+
+// Recompute which messages in indexes [from, to] show their avatar: only the last of each run.
+function fixRuns(from, to) {
+  const box = $("msgs");
+  for (let i = Math.max(0, from); i <= Math.min(curMsgs.length - 1, to); i++) {
+    const m = curMsgs[i];
+    if (m.from_me) continue;
+    const mav = box.children[i]?.querySelector(":scope > .mav");
+    if (!mav) continue;
+    const n = curMsgs[i + 1];
+    mav.style.visibility = !n || senderKey(n) !== senderKey(m) ? "visible" : "hidden";
+  }
+}
+
+// ---- albums: photos sent in a burst by one person are shown as a single grid ----
+// Every message keeps its own element (the rest of the UI indexes #msgs.children by message), so the
+// last photo of a burst becomes the host: the earlier ones are hidden and their pictures move into its grid.
+function regroupAlbums() {
+  const box = $("msgs");
+  if (!box.querySelectorAll) return;
+  for (const g of [...box.querySelectorAll(".agrid")]) {
+    for (const b of [...g.children]) {
+      const o = b._owner;
+      if (o) o.insertBefore(b, o.querySelector(":scope > .cap, :scope > .tick"));
+    }
+    g.remove();
+  }
+  for (const e of box.querySelectorAll(".albm,.album")) e.classList.remove("albm", "album");
+  let i = 0;
+  while (i < curMsgs.length) {
+    const run = [i];
+    let j = i;
+    while (curMsgs[j].kind === "image" && !curMsgs[j].text && j + 1 < curMsgs.length) {
+      const a = curMsgs[j], n = curMsgs[j + 1];
+      if (n.kind !== "image" || senderKey(n) !== senderKey(a) || n.ts - a.ts > 60 || a.reply || n.reply) break;
+      run.push(++j);
+    }
+    if (run.length > 1) {
+      const els = run.map((k) => box.children[k]);
+      const host = els[els.length - 1];
+      if (els.every(Boolean)) {
+        const grid = document.createElement("div");
+        grid.className = "agrid n" + Math.min(run.length, 5);
+        els.forEach((el, k) => {
+          const b = el.querySelector(":scope > .box");
+          if (!b) return;
+          b._owner = el;
+          grid.appendChild(b);
+          if (el !== host) el.classList.add("albm");
+        });
+        host.insertBefore(grid, host.querySelector(":scope > .cap, :scope > .tick"));
+        host.classList.add("album");
+      }
+    }
+    i = j + 1;
+  }
+}
+
+let renderQueued = false;
+let lastUnread = -1;
+let visible = []; // chats currently listed (after search filtering)
+function renderChats() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    const frag = document.createDocumentFragment();
+    const q = $("search").value.trim().toLowerCase();
+    let unread = 0;
+    for (const c of chats.values()) unread += c.unread;
+    if (unread !== lastUnread) { lastUnread = unread; invoke("set_unread", { count: unread }); }
+    visible = [...chats.values()].filter((c) => (c.ts > 0 || c === current) && (!q || display(c).toLowerCase().includes(q))).sort((a, b) => b.ts - a.ts);
+    visible.forEach((c) => {
+      const d = document.createElement("div");
+      d.className = "chat" + (c === current ? " sel" : "");
+      d.innerHTML = '<div class="av"></div><div class="ct"><div class="n"><span></span><span class="badge" hidden></span></div><div class="p"></div></div>';
+      d._chat = c;
+      paintAvatar(d.firstChild, c);
+      if (!avatarURL.has(c.jid)) chatLazy.observe(d);
+      d.querySelector(".n span").textContent = display(c);
+      const b = d.querySelector(".badge");
+      if (c.unread) { b.hidden = false; b.textContent = c.unread; }
+      const pEl = d.querySelector(".p"), tl = typingLabel(c);
+      pEl.textContent = tl || c.last;
+      if (tl) pEl.classList.add("typing");
+      d.onclick = () => openChat(c);
+      frag.appendChild(d);
+    });
+    $("chats").replaceChildren(frag);
+    renderHome();
+  });
+}
+
+// ---- media ----------------------------------------------------------------
+
+// One download per message, shared by every caller.
+const mediaCache = new Map();
+function mediaURL(m) {
+  const key = m.chat + "|" + m.id;
+  let p = mediaCache.get(key);
+  if (!p) {
+    p = call({ cmd: "media", chat: m.chat, msg_id: m.id }).then((r) => {
+      if (!r.ok) throw new Error(r.error || "download failed");
+      return convertFileSrc(r.path);
+    });
+    p.catch(() => mediaCache.delete(key)); // allow retry
+    mediaCache.set(key, p);
+  }
+  return p;
+}
+
+// Images and stickers download when they scroll into view.
+const lazy = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    lazy.unobserve(e.target);
+    e.target._load?.();
+  }
+}, { root: $("msgs"), rootMargin: "400px" });
+
+function fit(w, h, max) {
+  if (!w || !h) { w = 320; h = 240; }
+  const k = Math.min(1, max / Math.max(w, h));
+  return [Math.round(w * k), Math.round(h * k)];
+}
+
+function mediaBox(m, max) {
+  const box = document.createElement("div");
+  box.className = "box";
+  const [w, h] = fit(m.media?.w, m.media?.h, max);
+  box.style.width = w + "px"; box.style.height = h + "px"; // reserve space: no layout jump on load
+  return box;
+}
+
+function renderSticker(m, d) {
+  d.classList.add("stk");
+  const box = mediaBox(m, 160);
+  box.style.width = box.style.height = "160px";
+  const img = document.createElement("img");
+  box.appendChild(img);
+  img.onerror = () => { img.removeAttribute("src"); img.alt = "sticker failed to load"; console.error("sticker load failed", m.id); };
+  if (m.localSrc) img.src = m.localSrc; // optimistic copy of a sticker we are sending
+  else {
+    box._load = () => mediaURL(m).then((u) => (img.src = u)).catch(() => (img.alt = "sticker unavailable"));
+    lazy.observe(box);
+  }
+  if (m.pending) d.classList.add("pending");
+  const star = document.createElement("button");
+  star.className = "star"; star.title = "Save sticker"; star.textContent = "★";
+  star.onclick = async (e) => {
+    e.stopPropagation();
+    const r = await call({ cmd: "save_sticker", chat: m.chat, msg_id: m.id });
+    toast(r.ok ? "Sticker saved" : "Couldn't save: " + r.error);
+  };
+  box.appendChild(star);
+  d.appendChild(box);
+}
+
+function renderImage(m, d) {
+  const box = mediaBox(m, 320);
+  const img = document.createElement("img");
+  if (m.thumb) img.src = m.thumb; // instant blurry preview
+  box.appendChild(img);
+  box._load = () => mediaURL(m).then((u) => (img.src = u)).catch(() => {});
+  lazy.observe(box);
+  box.onclick = () => mediaURL(m).then(openLightbox).catch((e) => toast(String(e.message || e)));
+  d.appendChild(box);
+}
+
+function renderVideo(m, d) {
+  const box = mediaBox(m, 320);
+  if (m.thumb) { const img = document.createElement("img"); img.src = m.thumb; box.appendChild(img); }
+  const play = document.createElement("div");
+  play.className = "play";
+  play.textContent = "▶" + (m.media?.dur ? " " + fmtDur(m.media.dur) : "");
+  box.appendChild(play);
+  box.onclick = async () => {
+    play.textContent = "…";
+    try {
+      const v = document.createElement("video");
+      v.controls = true; v.autoplay = true; v.src = await mediaURL(m);
+      box.replaceChildren(v);
+      box.onclick = null; box.style.cursor = "default";
+    } catch (e) { play.textContent = "⚠"; toast("Download failed: " + (e.message || e)); }
+  };
+  d.appendChild(box);
+}
+
+// ---- voice-message transcripts -------------------------------------------------------
+// Speech-to-text runs in the core with a bundled model, only when asked. The webview decodes the
+// recording (it can read Opus) and hands the core 16 kHz mono PCM.
+
+const MAX_TRANSCRIBE_SECONDS = 300;
+let transcribeStatus = null; // { available, reason } once asked
+
+function encodeWav16k(pcm) { // Float32Array (-1..1) -> canonical 44-byte-header WAV bytes
+  const n = pcm.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, pcm[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return new Uint8Array(buf);
+}
+
+function bytesToBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function recordingAsWav16k(url) {
+  const raw = await (await fetch(url)).arrayBuffer();
+  const ctx = new AudioContext();
+  let decoded;
+  try { decoded = await ctx.decodeAudioData(raw); } finally { ctx.close?.(); }
+  if (decoded.duration > MAX_TRANSCRIBE_SECONDS) throw new Error("voice message is longer than 5 minutes");
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000); // resamples and mixes down to mono
+  const src = off.createBufferSource();
+  src.buffer = decoded; src.connect(off.destination); src.start();
+  const out = await off.startRendering();
+  return encodeWav16k(out.getChannelData(0));
+}
+
+function addTranscript(m, d) {
+  const box = document.createElement("div"); box.className = "vtr";
+  const btn = document.createElement("button"); btn.type = "button"; btn.className = "vtr-btn"; btn.textContent = "Transcribe";
+  const text = document.createElement("div"); text.className = "vtr-text";
+  box.append(btn, text);
+  d.appendChild(box);
+  let shown = false;
+  const show = (t) => { text.textContent = t; text.hidden = false; btn.textContent = "Hide transcript"; d.classList.add("hastr"); shown = true; };
+  const hide = () => { text.hidden = true; btn.textContent = "Show transcript"; d.classList.remove("hastr"); shown = false; };
+  text.hidden = true;
+  if (m.tr) { btn.textContent = "Show transcript"; }
+  btn.onclick = async () => {
+    if (m.tr) return shown ? hide() : show(m.tr);
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = "Transcribing\u2026"; btn.classList.add("busy");
+    try {
+      if (!transcribeStatus) { const s = await call({ cmd: "transcribe_status" }); transcribeStatus = s.ok ? s : null; }
+      if (transcribeStatus && !transcribeStatus.available) throw new Error(transcribeStatus.reason || "speech model not installed");
+      const wav = await recordingAsWav16k(await mediaURL(m));
+      const r = await call({ cmd: "transcribe", chat: m.chat, msg_id: m.id, data: bytesToBase64(wav) });
+      if (!r.ok) throw new Error(r.error);
+      m.tr = r.text;
+      show(r.text);
+    } catch (e) { btn.textContent = "Transcribe"; toast("Transcription failed: " + (e.message || e)); }
+    finally { btn.disabled = false; btn.classList.remove("busy"); }
+  };
+}
+
+// Custom voice-message player: play/pause, a seekable progress track, elapsed time and a speed toggle.
+// The file is downloaded on first play. Only one message plays at a time.
+let playing = null; // { audio, stop() } of the player that is currently running
+const SPEEDS = [1, 1.5, 2];
+
+function renderAudio(m, d) {
+  const total = m.media?.dur || 0;
+  const wrap = document.createElement("div"); wrap.className = "vp";
+  const btn = document.createElement("button"); btn.type = "button"; btn.className = "vp-play"; btn.textContent = "\u25B6"; btn.title = "Play";
+  const track = document.createElement("div"); track.className = "vp-track";
+  const fill = document.createElement("div"); fill.className = "vp-fill";
+  const knob = document.createElement("div"); knob.className = "vp-knob";
+  track.append(fill, knob);
+  const time = document.createElement("span"); time.className = "vp-time"; time.textContent = fmtDur(total);
+  const spd = document.createElement("button"); spd.type = "button"; spd.className = "vp-speed"; spd.textContent = "1\u00D7"; spd.title = "Playback speed";
+  wrap.append(btn, track, time, spd);
+  d.appendChild(wrap);
+  addTranscript(m, d);
+
+  let a = null, si = 0, loading = false;
+  const dur = () => (a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : total);
+  const paint = () => {
+    const D = dur(), p = D ? Math.min(1, (a ? a.currentTime : 0) / D) : 0;
+    fill.style.width = p * 100 + "%"; knob.style.left = p * 100 + "%";
+    time.textContent = a && (a.currentTime > 0 || !a.paused) ? fmtDur(Math.floor(a.currentTime)) : fmtDur(Math.round(D));
+  };
+  const setIcon = () => { const on = a && !a.paused; btn.textContent = on ? "\u275A\u275A" : "\u25B6"; btn.title = on ? "Pause" : "Play"; wrap.classList.toggle("on", !!on); };
+  const stop = () => { if (a && !a.paused) a.pause(); };
+  async function ensure() {
+    if (a) return true;
+    loading = true; btn.textContent = "\u2026";
+    try {
+      a = new Audio(); a.preload = "auto"; a.src = await mediaURL(m);
+      a.ontimeupdate = paint; a.onloadedmetadata = paint;
+      a.onplay = setIcon; a.onpause = setIcon;
+      a.onended = () => { a.currentTime = 0; paint(); setIcon(); };
+      return true;
+    } catch (e) { toast("Download failed: " + (e.message || e)); btn.textContent = "\u26A0"; return false; }
+    finally { loading = false; }
+  }
+  btn.onclick = async () => {
+    if (loading) return;
+    if (!(await ensure())) return;
+    if (!a.paused) return a.pause();
+    if (playing && playing.stop !== stop) playing.stop();
+    playing = { stop };
+    a.playbackRate = SPEEDS[si];
+    a.play().catch((e) => toast("Cannot play: " + (e.message || e)));
+  };
+  spd.onclick = () => { si = (si + 1) % SPEEDS.length; spd.textContent = SPEEDS[si] + "\u00D7"; if (a) a.playbackRate = SPEEDS[si]; };
+  const seek = async (e) => {
+    if (!(await ensure())) return;
+    const r = track.getBoundingClientRect(), D = dur();
+    if (!D || !r.width) return;
+    a.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * D;
+    paint();
+  };
+  track.onpointerdown = (e) => {
+    seek(e);
+    const move = (ev) => seek(ev), up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  };
+}
+function renderFile(m, d) {
+  const f = document.createElement("div");
+  f.className = "file";
+  f.innerHTML = '<span class="ic">\u{1F4C4}</span><span><div class="fn"></div><div class="fs"></div></span>';
+  f.querySelector(".fn").textContent = m.media?.name || "file";
+  f.querySelector(".fs").textContent = fmtSize(m.media?.size) + " · click to save to Downloads";
+  f.onclick = async () => {
+    toast("Saving…");
+    const r = await call({ cmd: "save_file", chat: m.chat, msg_id: m.id, text: m.media?.name || "" });
+    toast(r.ok ? "Saved to " + r.path : "Couldn't save: " + r.error);
+  };
+  d.appendChild(f);
+}
+
+function openLightbox(url) {
+  const lb = document.createElement("div");
+  lb.className = "lb";
+  lb.innerHTML = "<img>";
+  lb.firstChild.src = url;
+  lb.onclick = () => lb.remove();
+  document.body.appendChild(lb);
+}
+
+// ---- messages -------------------------------------------------------------
+
+// ---- mentions ---------------------------------------------------------------
+
+const MENTION_RE = /@(\d{5,20})/g;
+const mentionUsers = (m) => new Set((m.mentions || []).map(userPart));
+
+function mentionName(m, user) {
+  if (selfUsers.has(user)) return "You";
+  return m.mention_names?.[user] || pushNames.get(user) || chats.get(user + "@s.whatsapp.net")?.name || user;
+}
+
+// Plain-text version (chat list preview, notifications): @123456 becomes @Name for tagged people.
+function mentionText(m) {
+  const t = m.text || "";
+  if (!m.mentions?.length) return t;
+  const us = mentionUsers(m);
+  return t.replace(MENTION_RE, (all, u) => (us.has(u) ? "@" + mentionName(m, u) : all));
+}
+
+// Message body with tagged people highlighted. Digits that are not real tags stay as typed.
+function renderText(m, el) {
+  const t = m.text || "";
+  if (!m.mentions?.length) { el.textContent = t; return; }
+  const us = mentionUsers(m);
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const x of t.matchAll(MENTION_RE)) {
+    if (!us.has(x[1])) continue;
+    frag.append(t.slice(last, x.index));
+    const s = document.createElement("span");
+    s.className = "mention" + (selfUsers.has(x[1]) ? " me" : "");
+    s.textContent = "@" + mentionName(m, x[1]);
+    frag.append(s);
+    last = x.index + x[0].length;
+  }
+  frag.append(t.slice(last));
+  el.replaceChildren(frag);
+}
+
+function msgEl(m) {
+  const d = document.createElement("div");
+  d.className = "m" + (m.from_me ? " me" : "");
+  if (m.id) d.dataset.id = m.id;
+  if (!m.from_me) d.appendChild(mavEl(m));
+  if (m.mentions?.some((j) => selfUsers.has(userPart(j)))) d.classList.add("mentioned");
+  const media = ["sticker", "image", "video", "audio", "document"].includes(m.kind);
+  if (media && m.kind !== "sticker") d.classList.add("media");
+  if (m.is_group && !m.from_me && m.kind !== "sticker") {
+    const s = document.createElement("div");
+    s.className = "s"; s.textContent = m.push_name || m.sender.split("@")[0];
+    d.appendChild(s);
+  }
+  if (m.reply) d.appendChild(quoteEl(m.reply));
+  switch (m.kind) {
+    case "sticker": renderSticker(m, d); addReplyBtn(d, m); return d;
+    case "image": renderImage(m, d); break;
+    case "video": renderVideo(m, d); break;
+    case "audio": renderAudio(m, d); break;
+    case "document": renderFile(m, d); break;
+  }
+  if (m.text && !(m.kind === "document" && m.text === m.media?.name)) {
+    const t = document.createElement("div");
+    t.className = media ? "cap" : "";
+    renderText(m, t);
+    d.appendChild(t);
+  } else if (!media) {
+    d.classList.add("kind");
+    d.textContent = label(m);
+  }
+  addReplyBtn(d, m);
+  return d;
+}
+
+// "Welcome back, <name>" on the empty first screen. The name is the profile name set on the phone.
+let selfNameStr = "";
+function setSelfName(n) {
+  n = String(n || "").trim();
+  if (n) selfNameStr = n;
+  renderHome();
+  if (typeof paintMe === "function") paintMe();
+}
+
+// ---- stories ----------------------------------------------------------------
+// Contacts' 24-hour stories, grouped by person. Viewing happens here only: nobody is told you looked.
+const SEEN_KEY = "wachat-stories-seen";
+let storyGroups = [], storyTab = false;
+let seenStories = new Set();
+try { seenStories = new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || "[]")); } catch (_) { /* none yet */ }
+const markStorySeen = (id) => {
+  if (seenStories.has(id)) return;
+  seenStories.add(id);
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify([...seenStories].slice(-500))); } catch (_) { /* not persisted */ }
+  updateStoryBadge();
+  if (storyTab) renderStoryList();
+};
+const unseenCount = (g) => g.items.filter((x) => !seenStories.has(x.id)).length;
+
+function updateStoryBadge() {
+  const n = storyGroups.filter((g) => !g.me && unseenCount(g) > 0).length;
+  const tb = $("tb-sbadge"); tb.hidden = !n; tb.textContent = n;
+}
+
+async function loadStories() {
+  const r = await call({ cmd: "stories" });
+  if (!r.ok) return;
+  storyGroups = r.groups || [];
+  updateStoryBadge();
+  if (storyTab) renderStoryList();
+}
+
+// The story list is a floating panel opened from the top bar (setTab kept as the name of the toggle).
+function setTab(open) {
+  storyTab = !!open;
+  $("stories").hidden = !open;
+  if (open) { renderStoryList(); loadStories(); }
+}
+$("sclose").onclick = () => setTab(false);
+document.addEventListener("pointerdown", (e) => {
+  if (!storyTab) return;
+  if (e.target.closest && (e.target.closest("#stories") || e.target.closest("#tb-stories") || e.target.closest("#tbmenu"))) return;
+  setTab(false);
+}, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && storyTab && !sv) setTab(false); });
+
+const storyAgo = (ts) => {
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  return s < 90 ? "Just now" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
+};
+
+function renderStoryList() {
+  const box = $("slist");
+  if (!storyGroups.length) {
+    box.replaceChildren(h("div", { class: "sempty" }, h("b", {}, "No stories right now"), h("p", {}, "Stories from your contacts show up here for 24 hours. Only ones posted while this app is linked can appear.")));
+    return;
+  }
+  const rows = storyGroups.map((g, gi) => {
+    const unseen = unseenCount(g);
+    const av = h("span", { class: "av" }); paintAvatar(av, { jid: g.jid, name: g.name });
+    requestAvatar({ jid: g.jid, name: g.name });
+    const last = g.items[g.items.length - 1];
+    return h("div", { class: "srow2", onclick: () => openStories(gi) },
+      h("span", { class: "ring" + (unseen ? " new" : "") }, av),
+      h("div", { class: "ct" }, h("div", { class: "n" }, g.me ? "My stories" : g.name),
+        h("div", { class: "p" }, `${g.items.length} ${g.items.length === 1 ? "story" : "stories"} \u00B7 ${storyAgo(last.ts)}`)),
+      unseen && !g.me ? h("span", { class: "badge" }, String(unseen)) : null);
+  });
+  box.replaceChildren(...rows);
+}
+
+// Full-window viewer: progress bars, tap left/right, hold to pause, Esc to close.
+let sv = null;
+function openStories(gi) {
+  closeStories();
+  setTab(false);
+  const g = storyGroups[gi];
+  if (!g) return;
+  let idx = g.items.findIndex((x) => !seenStories.has(x.id));
+  if (idx < 0) idx = 0;
+  const bars = h("div", { class: "sbars" }, g.items.map(() => h("i", {}, h("b", {}))));
+  const av = h("span", { class: "av" }); paintAvatar(av, { jid: g.jid, name: g.name });
+  const when = h("small", {});
+  const stage = h("div", { class: "sstage" });
+  const cap = h("div", { class: "scap", hidden: true });
+  const card = h("div", { class: "scard" }, bars,
+    h("div", { class: "shead" }, av, h("div", {}, h("b", {}, g.me ? "My stories" : g.name), when), h("button", { type: "button", class: "sx", title: "Close", onclick: () => closeStories() }, "\u2715")),
+    stage, cap,
+    h("div", { class: "szone l", onclick: () => go(idx - 1) }), h("div", { class: "szone r", onclick: () => go(idx + 1) }));
+  const root = h("div", { class: "sview", onclick: (e) => { if (e.target === root) closeStories(); } }, card);
+  document.body.appendChild(root);
+  let timer = 0, startedAt = 0, remaining = 0, vid = null, paused = false, token = 0;
+  sv = { root, close: () => { clearTimeout(timer); vid?.pause(); root.remove(); document.removeEventListener("keydown", onKey, true); sv = null; } };
+
+  const fills = [...bars.children].map((i) => i.firstChild);
+  const setFill = (k) => fills.forEach((f, n) => { f.style.animation = "none"; f.style.width = n < k ? "100%" : "0"; });
+  const run = (ms) => {
+    const f = fills[idx];
+    f.style.animation = "none"; void f.offsetWidth;
+    f.style.width = "0"; f.style.animation = `sfill ${ms}ms linear forwards`;
+    remaining = ms; startedAt = Date.now();
+    clearTimeout(timer); timer = setTimeout(() => go(idx + 1), ms);
+  };
+  const hold = (on) => {
+    if (paused === on) return; paused = on;
+    const f = fills[idx];
+    if (on) { clearTimeout(timer); remaining -= Date.now() - startedAt; f.style.animationPlayState = "paused"; vid?.pause(); }
+    else { f.style.animationPlayState = "running"; startedAt = Date.now(); if (vid) vid.play().catch(() => {}); else timer = setTimeout(() => go(idx + 1), remaining); }
+  };
+  card.addEventListener("pointerdown", () => hold(true));
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) card.addEventListener(ev, () => hold(false));
+
+  function go(n) {
+    if (n < 0) n = 0;
+    if (n >= g.items.length) {
+      closeStories();
+      if (gi + 1 < storyGroups.length) openStories(gi + 1);
+      return;
+    }
+    show(n);
+  }
+  async function show(n) {
+    idx = n; const my = ++token; paused = false;
+    clearTimeout(timer); vid?.pause(); vid = null;
+    const m = g.items[n];
+    setFill(n);
+    when.textContent = storyAgo(m.ts);
+    cap.hidden = !(m.text && m.kind !== "text"); cap.textContent = m.kind !== "text" ? m.text : "";
+    markStorySeen(m.id);
+    if (m.kind === "text") {
+      stage.replaceChildren(h("div", { class: "stext" }, m.text));
+      return run(Math.min(12000, 4000 + m.text.length * 50));
+    }
+    const holder = h("div", { class: "sload" }, m.thumb ? h("img", { src: m.thumb, class: "sblur" }) : null, h("span", {}, "Loading\u2026"));
+    stage.replaceChildren(holder);
+    let url;
+    try { url = await mediaURL({ chat: m.chat, id: m.id }); } catch (_) { if (my === token) { stage.replaceChildren(h("div", { class: "sload" }, "Could not load this story")); run(3000); } return; }
+    if (my !== token) return;
+    if (m.kind === "video") {
+      vid = h("video", { src: url, autoplay: true, playsinline: true, class: "smedia" });
+      stage.replaceChildren(vid);
+      vid.onloadedmetadata = () => run(Math.max(1000, (vid.duration || m.media?.dur || 10) * 1000));
+      vid.onended = () => go(idx + 1);
+      vid.onerror = () => run(3000);
+    } else if (m.kind === "image" || m.kind === "sticker") {
+      const img = h("img", { src: url, class: "smedia" });
+      stage.replaceChildren(img);
+      img.onload = () => run(6000);
+      img.onerror = () => run(3000);
+    } else { stage.replaceChildren(h("div", { class: "sload" }, "This kind of story cannot be shown here")); run(3000); }
+  }
+  function onKey(e) {
+    if (e.key === "Escape") { e.stopPropagation(); closeStories(); }
+    else if (e.key === "ArrowRight") go(idx + 1);
+    else if (e.key === "ArrowLeft") go(idx - 1);
+    else if (e.key === " ") { e.preventDefault(); hold(!paused); }
+  }
+  document.addEventListener("keydown", onKey, true);
+  show(idx);
+}
+function closeStories() { sv?.close(); }
+// ---- home page ----
+let online = false, homeStats = null;
+const fmtBytes = (b) => (b < 1048576 ? Math.max(0, Math.round(b / 1024)) + " KB" : b < 1073741824 ? (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + " MB" : (b / 1073741824).toFixed(1) + " GB");
+const chatTime = (ts) => {
+  const d = new Date(ts * 1000), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  return d.toDateString() === y.toDateString() ? "Yesterday" : d.toLocaleDateString([], { month: "short", day: "numeric" });
+};
+
+function renderHome() {
+  const w = $("welcome");
+  if (!w || !$("main").classList.contains("nochat")) return;
+  const now = new Date(), hr = now.getHours();
+  const part = hr < 5 ? "Good night" : hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
+  $("whello").textContent = selfNameStr ? `${part}, ${selfNameStr}` : "Welcome back";
+  $("hdate").textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+  const conn = $("hconn");
+  conn.textContent = online ? "Online" : "Offline";
+  conn.className = "pill " + (online ? "on" : "off");
+  let unread = 0, total = 0;
+  for (const c of chats.values()) { unread += c.unread; if (c.ts > 0) total++; }
+  $("hs-unread").textContent = unread;
+  $("hs-chats").textContent = total;
+  if (homeStats) {
+    $("hs-today").textContent = homeStats.today;
+    $("hs-media").textContent = fmtBytes(homeStats.media_bytes);
+  }
+  const all = [...chats.values()].filter((c) => c.ts > 0).sort((a, b) => b.ts - a.ts);
+  const unreadChats = all.filter((c) => c.unread);
+  const list = (unreadChats.length ? unreadChats : all).slice(0, 6);
+  $("hrecent-t").textContent = unreadChats.length ? "Waiting for you" : "Recent chats";
+  $("hrecent").replaceChildren(...(list.length ? list.map((c) => {
+    const row = h("div", { class: "hchat", onclick: () => openChat(c) });
+    const av = h("span", { class: "av" }); paintAvatar(av, c);
+    if (!avatarURL.has(c.jid)) requestAvatar(c);
+    row.append(av, h("div", { class: "ct" }, h("div", { class: "n" }, display(c)), h("div", { class: "p" }, c.last || "")),
+      h("div", { class: "hmeta" }, h("span", {}, chatTime(c.ts)), c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
+    return row;
+  }) : [h("p", { class: "dim", style: "margin:6px 2px" }, "No chats yet. Press + to start one.")]));
+}
+
+async function refreshHomeStats() {
+  const r = await call({ cmd: "stats" });
+  if (r.ok) { homeStats = r; online = !!r.online; renderHome(); }
+}
+
+function goHome() {
+  navNote({ t: "home" });
+  if (current) { cancelRecording(); closeModal(); clearReply(); closeMentions(); stopTyping(); clearPaste(); }
+  current = null; curMsgs = [];
+  $("main").classList.add("nochat");
+  paintFreak();
+  for (const id of ["input", "attach", "sbtn", "mic"]) $(id).disabled = true;
+  renderChats();
+  renderHome();
+  refreshHomeStats();
+}
+$("homebtn").onclick = goHome;
+setInterval(() => { if ($("main").classList.contains("nochat") && !document.hidden) { renderHome(); refreshHomeStats(); } }, 60000);
+
+async function openChat(c) {
+  navNote({ t: "chat", jid: c.jid });
+  $("main").classList.remove("nochat");
+  if (current !== c) { cancelRecording(); closeModal(); clearReply(); closeMentions(); mentionPicks = []; avatarEls.clear(); stopTyping(); clearPaste(); }
+  current = c;
+  if (c.unread) { c.unread = 0; call({ cmd: "read", chat: c.jid }); }
+  $("title").textContent = display(c);
+  paintFreak();
+  updateTypingBar();
+  if (!c.jid.endsWith("@g.us")) call({ cmd: "subscribe", chat: c.jid }); // lets WhatsApp deliver this contact's typing state
+  requestAvatar(c);
+  paintHeader();
+  for (const id of ["input", "attach", "sbtn", "mic"]) $(id).disabled = false;
+  $("ginfo").hidden = false;
+  $("ginfo").title = c.jid.endsWith("@g.us") ? "Group settings" : "Chat settings";
+  $("input").focus();
+  renderChats();
+  const r = await call({ cmd: "messages", chat: c.jid, limit: 100 });
+  if (current !== c) return; // user switched away meanwhile
+  curMsgs = r.messages || [];
+  if (curMsgs.length < 100) cacheDone.add(c.jid); else cacheDone.delete(c.jid);
+  curMsgs.forEach(learn);
+  loadMembers(c);
+  if (c.jid.endsWith("@g.us") && !groupSize.has(c.jid)) {
+    call({ cmd: "group_size", chat: c.jid }).then((g) => {
+      if (!g.ok) return;
+      groupSize.set(c.jid, g.n);
+      if (current === c) updateTicks();
+    });
+  }
+  const box = $("msgs");
+  box.replaceChildren(...curMsgs.map(msgEl));
+  fixRuns(0, curMsgs.length - 1);
+  regroupAlbums();
+  updateTicks();
+  box.scrollTop = box.scrollHeight;
+  updateOlder();
+}
+
+// ---- older history: first from the local cache, then on demand from the phone ----
+const cacheDone = new Set();  // chats whose cached history is fully shown
+const phoneDone = new Set();  // chats where the phone said there is nothing older
+let olderBusy = null;         // jid of a chat we have asked the phone about
+let olderTimer = 0;
+
+function updateOlder() {
+  const b = $("older");
+  const atTop = $("msgs").scrollTop <= 6;
+  const show = current && atTop && cacheDone.has(current.jid) && !phoneDone.has(current.jid);
+  b.hidden = !show;
+  if (!show) return;
+  const busy = olderBusy === current.jid;
+  b.disabled = busy;
+  b.textContent = busy ? "Asking your phone\u2026" : "\u2B06 Load older messages from phone";
+}
+
+async function loadOlderCached() {
+  const c = current;
+  if (!c || !curMsgs.length || cacheDone.has(c.jid)) return; // (an empty chat has nothing cached to page through)
+  const r = await call({ cmd: "messages", chat: c.jid, limit: 100, before: curMsgs[0].ts });
+  if (current !== c) return;
+  const older = (r.messages || []).filter((x) => !curMsgs.some((y) => y.id === x.id));
+  if (!older.length) { cacheDone.add(c.jid); updateOlder(); return; }
+  if (older.length < 100) cacheDone.add(c.jid);
+  older.forEach(learn);
+  const box = $("msgs"), h0 = box.scrollHeight, t0 = box.scrollTop;
+  curMsgs = older.concat(curMsgs);
+  box.prepend(...older.map(msgEl));
+  fixRuns(0, older.length);
+  regroupAlbums();
+  updateTicks();
+  box.scrollTop = t0 + (box.scrollHeight - h0); // keep what the user was looking at in place
+  updateOlder();
+}
+
+async function askPhoneForOlder() {
+  const c = current;
+  if (!c || olderBusy) return;
+  olderBusy = c.jid; updateOlder();
+  const r = await call({ cmd: "load_older", chat: c.jid });
+  if (!r.ok) { olderBusy = null; updateOlder(); return toast("Could not ask the phone: " + r.error); }
+  clearTimeout(olderTimer);
+  olderTimer = setTimeout(() => {
+    if (olderBusy !== c.jid) return;
+    olderBusy = null; updateOlder();
+    toast("Your phone did not answer. Keep it online and try again.");
+  }, 45000);
+}
+
+function onHistory(m) {
+  if (olderBusy === m.chat) { olderBusy = null; clearTimeout(olderTimer); }
+  if (!current || current.jid !== m.chat) return;
+  if (m.added > 0) { cacheDone.delete(m.chat); if (curMsgs.length) loadOlderCached(); else openChat(current); }
+  else { phoneDone.add(m.chat); toast(curMsgs.length ? "No older messages" : "No messages found for this chat"); }
+  updateOlder();
+}
+$("older").onclick = askPhoneForOlder;
+$("msgs").addEventListener("scroll", () => { if ($("msgs").scrollTop < 120) loadOlderCached(); updateOlder(); }, { passive: true });
+
+// Scroll to the very end and keep it there while the layout settles: the delivery tick, the new bubble's
+// animation and late-loading media all change the height a moment after the message is added.
+function stickBottom() {
+  const box = $("msgs");
+  const go = () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 200) box.scrollTop = box.scrollHeight; };
+  box.scrollTop = box.scrollHeight;
+  requestAnimationFrame(go);
+  setTimeout(go, 120);
+  setTimeout(go, 600);
+}
+
+function onMessage(m) {
+  learn(m);
+  if (!m.from_me) clearTyping(m.chat, m.is_group ? bareJid(m.sender) : m.chat); // a sent message ends "typing…"
+  const c = chatFor(m.chat);
+  if (m.name) c.name = m.name;
+  if (m.ts >= c.ts) { c.last = label(m); c.ts = m.ts; } // out-of-order arrivals must not replace a newer preview
+  if (c === current) {
+    // Keep chronological order: batches delivered after a reconnect can arrive out of order.
+    let i = curMsgs.length;
+    while (i > 0 && curMsgs[i - 1].ts > m.ts) i--;
+    curMsgs.splice(i, 0, m);
+    const box = $("msgs");
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const fits = box.scrollHeight <= box.clientHeight + 1; // a short chat has no scrollbar yet
+    const el = msgEl(m);
+    if (!m.noFx && Date.now() / 1000 - m.ts < 20) {
+      el.classList.add(m.from_me ? "sendfx" : "rcvfx"); // springs up / slides in
+      // The spring overshoots the bottom edge for a moment; in a short chat that would flash a scrollbar.
+      if (fits && box.style) { box.style.overflowY = "hidden"; setTimeout(() => { box.style.overflowY = ""; }, 900); }
+    }
+    box.insertBefore(el, box.children[i] || null);
+    fixRuns(i - 1, i);
+    if (m.kind === "image") regroupAlbums();
+    updateTicks();
+    if (atBottom || m.from_me) stickBottom();
+    if (!m.from_me) { if (viewing()) call({ cmd: "read", chat: c.jid }); else c.unread++; }
+  } else if (!m.from_me) c.unread++;
+  maybeNotify(c, m);
+  renderChats();
+}
+
+// Native notification for new messages we are not already looking at. Backlog delivered after a
+// reconnect (older than a minute) is skipped so it does not turn into a flood.
+async function maybeNotify(c, m) {
+  if (m.from_me || m.pending) return;
+  if (m.ts < Date.now() / 1000 - 60) return;
+  if (prefs.dnd) return;
+  if (await appActive()) return; // you are looking at the app: no popups for anything
+  try {
+    const who = m.is_group ? (m.push_name || "Someone") + ": " : "";
+    await window.__TAURI__.core.invoke("notify", { title: display(c), body: who + label(m), chat: c.jid });
+  } catch (e) { console.error("notify failed", e); }
+}
+
+// True while the window is on screen and has focus (not hidden to the tray, minimised or behind another app).
+async function appActive() {
+  try {
+    const w = window.__TAURI__.window.getCurrentWindow();
+    const [f, v, mi] = await Promise.all([w.isFocused(), w.isVisible(), w.isMinimized()]);
+    return f && v && !mi;
+  } catch (_) { return document.hasFocus() && !document.hidden; }
+}
+
+// Clicking a toast brings the window forward (done natively) and opens that chat.
+listen("notif-click", (e) => {
+  const c = chats.get(e.payload);
+  if (c) openChat(c);
+});
+
+// ---- preferences kept on this machine ----
+const prefs = { dnd: false, closeHides: true, freakChats: {} }; // freakChats: chat jid -> true
+try { Object.assign(prefs, JSON.parse(localStorage.getItem("wachat-prefs") || "{}")); } catch (_) { /* defaults */ }
+function setPref(k, v) {
+  prefs[k] = v;
+  try { localStorage.setItem("wachat-prefs", JSON.stringify(prefs)); } catch (_) { /* not persisted */ }
+  if (k === "closeHides") window.__TAURI__.core.invoke("set_close_hides", { hide: v }).catch(() => {});
+  $("tb-me")?.classList.toggle("dnd", !!prefs.dnd);
+  paintFreak();
+}
+function paintFreak() {
+  const on = !!(current && prefs.freakChats[current.jid] && !$("main").classList.contains("nochat"));
+  const main = $("main");
+  main.toggleAttribute?.("data-freak", on);
+  if (on && !$("roses")) {
+    // a handful of roses drifting up behind the chat (transform/opacity only, so it stays cheap on the GPU)
+    const box = h("div", { id: "roses", "aria-hidden": "true" });
+    const FLOATERS = ["\uD83C\uDF39", "\uD83C\uDF39", "\uD83C\uDF39", "\uD83D\uDC8B", "\u2764\uFE0F\u200D\uD83D\uDD25", "\uD83D\uDC98", "\uD83D\uDD25"];
+    for (let k = 0; k < 16; k++) {
+      const r = h("span", {}, FLOATERS[k % FLOATERS.length]);
+      r.style.cssText = `left:${Math.round(3 + (k * 92) / 16 + Math.random() * 5)}%;font-size:${18 + Math.round(Math.random() * 18)}px;animation-duration:${9 + Math.round(Math.random() * 8)}s;animation-delay:-${Math.round(Math.random() * 16)}s;--sway:${Math.round(14 + Math.random() * 26)}px`;
+      box.append(r);
+    }
+    main.prepend(box);
+  }
+  const i = $("input");
+  if (i) i.placeholder = current && prefs.freakChats[current.jid] ? "Type a message \uD83D\uDE0F" : "Type a message";
+}
+
+// ---- freak mode: outgoing text gets a flirty, teasing makeover (suggestive, never explicit) ----
+const FREAK_WORDS = [
+  [/^(hi|hey|hello|yo|sup)$/i, "heyyy you"], [/^(yes|yeah|yep|yup|ok|okay)$/i, "mmm yesss, baby"], [/^(no|nope|nah)$/i, "mmm nooo, not yet~"],
+  [/^(please|pls|plz)$/i, "pleeease, I\u2019m begging"], [/^(love)$/i, "crave"], [/^(like)$/i, "can\u2019t stop thinking about"], [/^(cute|pretty)$/i, "irresistible"],
+  [/^(hot)$/i, "scorching"], [/^(nice)$/i, "deliciously nice"], [/^(miss)$/i, "ache for"],
+  [/^(later)$/i, "later, when I get my hands on you"], [/^(tonight)$/i, "tonight, all night"], [/^(bed)$/i, "bed, with you in it"],
+  [/^(kiss)$/i, "kiss you slowly"], [/^(night)$/i, "night, trouble"], [/^(morning)$/i, "morning, gorgeous"], [/^(tired)$/i, "worn out, you wicked thing"],
+  [/^(lol|haha|hahaha|lmao)$/i, "hehe, you\u2019re bad"], [/^(thanks|thank|ty)$/i, "mmm you\u2019re too good to me"], [/^(sorry)$/i, "sorry, punish me later"],
+];
+const FREAK_OPEN = ["mmm\u2026 ", "oh, ", "mmm, ", "ooh, ", "ohhh ", "mmm, you know what? ", "god, ", "babe, ", "honestly? ", "okay, don\u2019t laugh\u2026 ", "mmm, I\u2019ve been thinking\u2026 ", "listen, trouble: ", "", ""];
+const FREAK_END = [
+  " \uD83D\uDE0F", " \uD83D\uDD25", " \uD83D\uDE08", " \uD83E\uDD75", " \uD83D\uDC8B", " mmm~", " \uD83D\uDE0F\uD83D\uDD25", " \uD83D\uDE08\uD83D\uDC8B", "~ \uD83D\uDC8B",
+  ", you\u2019re trouble \uD83D\uDE08", ", and you know it \uD83D\uDE0F", ", don\u2019t tempt me \uD83D\uDD25", " \u2014 you\u2019re driving me crazy \uD83E\uDD75",
+  ", come say that to my face \uD83D\uDE0F", " \u2014 I dare you \uD83D\uDE08", ", behave\u2026 or don\u2019t \uD83D\uDE08\uD83D\uDD25", " \u2014 now I can\u2019t focus \uD83E\uDD75\uD83D\uDC8B",
+  " \u2014 say it again, slower \uD83D\uDE0F", ", you absolute menace \uD83D\uDD25", " \u2014 my heart is doing things \uD83E\uDD75", ", and I\u2019m not even sorry \uD83D\uDE08",
+  " \u2014 keep talking like that and see what happens \uD83D\uDD25", ", you\u2019re dangerous, you know that? \uD83D\uDC8B", " \u2014 you\u2019re making me blush and I hate it \uD83E\uDD75",
+];const pick = (xs) => xs[Math.floor(Math.random() * xs.length)];
+function freakify(text) {
+  return text.split(/(\n+)/).map((line) => {
+    if (!line.trim() || /^\n+$/.test(line)) return line;
+    // leave links, @mentions and bare numbers alone
+    const words = line.split(/(\s+)/).map((w) => {
+      if (!w.trim() || /^@|:\/\/|^\d+$/.test(w)) return w;
+      const m = w.match(/^([^A-Za-z]*)([A-Za-z]+)([^A-Za-z]*)$/);
+      if (!m) return w;
+      for (const [re, rep] of FREAK_WORDS) if (re.test(m[2])) return m[1] + rep + m[3];
+      return w;
+    });
+    let s = words.join("").trim();
+    if (/:\/\/\S+$/.test(s) || /^@\S+$/.test(s)) return s;     // a line ending in a link, or a bare mention: untouched
+    if (!/[\uD83D\uD83E]/.test(s)) s = pick(FREAK_OPEN) + s;    // (already emoji-heavy lines keep their own mood)
+    s = s.replace(/[.!?,]+$/, "");
+    return s + pick(FREAK_END);
+  }).join("");
+}
+window.__TAURI__.core.invoke("set_close_hides", { hide: prefs.closeHides }).catch(() => {});
+
+async function loadChats() {
+  const r = await call({ cmd: "chats" });
+  for (const x of r.chats || []) Object.assign(chatFor(x.jid), x);
+  renderChats();
+}
+
+let gotReady = false;
+const listener = (e) => {
+  const m = JSON.parse(e.payload);
+  switch (m.type) {
+    case "reply": { const f = pending.get(m.id); if (f) { pending.delete(m.id); f(m); } break; }
+    case "ready":
+      if (gotReady) break; // the startup message and the reply to our own "hello" can both arrive
+      gotReady = true;
+      setSelfName(m.name);
+      (m.self || []).forEach((u) => selfUsers.add(u));
+      if (m.paired) { show(true); loadChats(); loadSettings(); refreshHomeStats(); loadStories(); } // render from cache before the network is up
+      else $("status").textContent = "Waiting for QR…";
+      break;
+    case "qr": show(false); $("qr").src = m.png; $("status").textContent = "Scan with your phone"; break;
+    case "qr_status": $("status").textContent = m.event; break;
+    case "paired": setSelfName(m.name); (m.self || []).forEach((u) => selfUsers.add(u)); show(true); loadChats(); loadSettings(); break;
+    case "chat_name": {
+      const c = chatFor(m.jid); c.name = m.name;
+      if (c === current) $("title").textContent = display(c);
+      renderChats();
+      break;
+    }
+    case "logged_out": show(false); $("qr").removeAttribute("src"); $("status").textContent = "Logged out — restart to re-link"; break;
+    case "disconnected": online = false; renderHome(); break;
+    case "connected":
+      online = true;
+      setSelfName(m.name);
+      for (const [jid, st] of avatarState) if (typeof st === "number") avatarState.delete(jid); // retry what failed while offline
+      sendPresence();
+      markCurrentRead(); // retry receipts that could not be sent while offline
+      renderChats();
+      break;
+    case "avatar_changed": {
+      avatarURL.delete(m.jid); avatarState.delete(m.jid);
+      requestAvatar(chats.get(m.jid) || { jid: m.jid, name: "" });
+      if (m.jid === meJid) { meJid = ""; paintMe(); }
+      break;
+    }
+    case "message": onMessage(m); break;
+    case "history": onHistory(m); break;
+    case "upload": uploadProgress(m.id, m.sent, m.total); break;
+    case "story": loadStories(); break;
+    case "chats_merged":
+      for (const j of m.gone || []) chats.delete(j);
+      if (current && (m.gone || []).includes(current.jid)) goHome();
+      loadChats();
+      break;
+    case "deleted": if (m.chat === "status@broadcast") loadStories(); else { removeMessage(m.chat, m.id); loadChats(); } break;
+    case "typing": onTyping(m); break;
+    case "receipt":
+      if (current && m.chat === current.jid) {
+        for (const u of m.updates) {
+          const x = curMsgs.find((y) => y.id === u.id);
+          if (x) { x.dlv = u.dlv; x.rd = u.rd; refreshTick(x); if (x === curMsgs[curMsgs.length - 1]) stickBottom(); }
+        }
+      }
+      break;
+    case "error": console.error(m.error); break;
+    case "core_exited": $("status").textContent = "Core stopped"; break;
+  }
+};
+listen("core-event", listener).then(handshake);
+
+// The core announces itself ("ready") the instant it starts, which can be before this page is listening.
+// Ask for that state explicitly once the listener exists, and keep asking until it answers.
+async function handshake() {
+  for (let i = 0; i < 20 && !gotReady; i++) {
+    const r = await Promise.race([call({ cmd: "hello" }), new Promise((res) => setTimeout(() => res(null), 1500))]);
+    if (gotReady) return;
+    if (r && r.ok) {
+      listener({ payload: JSON.stringify({ type: "ready", paired: r.paired, self: r.self, name: r.name }) });
+      return;
+    }
+  }
+}
+// ---- sending --------------------------------------------------------------
+
+// Panels that animate out: setting .hidden = true first plays the "leaving" animation, then really hides.
+function animateHidden(el, ms = 190) {
+  if (!el || !el.classList || !el.hasAttribute) return; // (test doubles)
+  let t = 0;
+  Object.defineProperty(el, "hidden", {
+    configurable: true,
+    get() { return el.hasAttribute("hidden") || el.classList.contains("leaving"); },
+    set(v) {
+      clearTimeout(t);
+      if (v) {
+        if (el.hasAttribute("hidden") || el.classList.contains("leaving")) return;
+        el.classList.add("leaving");
+        t = setTimeout(() => { el.classList.remove("leaving"); el.setAttribute("hidden", ""); }, ms);
+      } else { el.classList.remove("leaving"); el.removeAttribute("hidden"); }
+    },
+  });
+}
+["stickers", "fxpop", "recbar", "typingbar"].forEach((id) => animateHidden($(id)));
+
+// A little flourish on the Send button when a message goes out.
+function heartBurst(from) {
+  const r = from.getBoundingClientRect();
+  for (let k = 0; k < 9; k++) {
+    const s = h("span", { class: "hburst" }, ["\uD83D\uDC8B", "\u2764\uFE0F", "\uD83D\uDD25", "\uD83C\uDF39", "\uD83D\uDE08"][k % 5]);
+    s.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height / 2}px;--dx:${Math.round((Math.random() - 0.5) * 220)}px;--dy:-${Math.round(90 + Math.random() * 150)}px;--rot:${Math.round((Math.random() - 0.5) * 70)}deg;animation-delay:${k * 25}ms`;
+    document.body.appendChild(s);
+    setTimeout(() => s.remove(), 1300);
+  }
+}
+function flySendButton() {
+  const b = $("composer").querySelector?.("button:not(.icon)");
+  if (!b) return;
+  if ($("main").hasAttribute?.("data-freak")) heartBurst(b);
+  b.classList.remove("fly"); void b.offsetWidth; b.classList.add("fly");
+}
+
+$("composer").onsubmit = (ev) => {
+  ev.preventDefault();
+  if (!current) return;
+  if (rec) return finishRecording(true); // Enter while recording sends the voice message
+  if (review) return sendReview();
+  stopTyping();
+  if (pasted) { // a pasted image is waiting: the text box is its caption
+    const caption = $("input").value.trim();
+    $("input").value = ""; autosize(); mentionPicks = []; closeMentions();
+    sendPasted(caption);
+    return;
+  }
+  let text = $("input").value;
+  const isGroup = current.jid.endsWith("@g.us");
+
+  // The composer shows "@Name"; WhatsApp wants "@<number>" in the text plus the tagged JIDs alongside.
+  const mentions = [], names = {};
+  if (isGroup) {
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const p of [...mentionPicks].sort((a, b) => b.name.length - a.name.length)) { // longest first: "@Sam" must not eat "@Samantha"
+      const before = text;
+      text = text.replace(new RegExp("@" + esc(p.name) + "(?=\\s|$|[.,!?;:])", "g"), "@" + p.user);
+      if (text !== before && !mentions.includes(p.jid)) { mentions.push(p.jid); names[p.user] = p.name; }
+    }
+  }
+  text = text.trim();
+  if (!text) return;
+  if (prefs.freakChats[current.jid]) text = freakify(text);
+  $("input").value = ""; autosize();
+  mentionPicks = [];
+  closeMentions();
+
+  const c = current;
+  const m = { chat: c.jid, from_me: true, is_group: isGroup, text, kind: "text", ts: Math.floor(Date.now() / 1000), sender: "" };
+  const msg = { cmd: "send_text", to: c.jid, text };
+  if (mentions.length) { m.mentions = mentions; m.mention_names = names; msg.mentions = mentions; }
+  if (replyTo) {
+    const q = replyTo;
+    msg.reply_id = q.id;
+    m.reply = { id: q.id, sender: q.from_me ? [...selfUsers][0] || "" : q.sender, kind: q.kind, text: q.text };
+    clearReply();
+  }
+  flySendButton();
+  onMessage(m);
+  call(msg).then((r) => {
+    if (!r.ok) return toast("Send failed: " + r.error);
+    // Give the optimistic copy its real id so it can be replied to and quoted right away.
+    m.id = r.msg_id;
+    const i = curMsgs.indexOf(m), el = $("msgs").children[i];
+    if (el) { el.dataset.id = m.id; addReplyBtn(el, m); refreshTick(m); stickBottom(); }
+  });
+};
+async function sendFiles(paths) {
+  if (!current || !paths?.length) return;
+  const to = current.jid;
+  for (const path of paths) {
+    const name = path.split(/[\\/]/).pop();
+    const id = nextId; // the id call() is about to use: the core tags its progress events with it
+    uploadProgress(id, 0, 0, name);
+    const r = await call({ cmd: "send_file", to, path });
+    if (!r.ok) { uploadDone(id, false); toast("Send failed: " + r.error); return; }
+    uploadDone(id, true);
+    onMessage(r.message);
+  }
+}
+
+// ---- upload progress tray ----
+const uploads = new Map(); // request id -> { row, bar, txt }
+function uploadProgress(id, sent, total, name) {
+  let u = uploads.get(id);
+  if (!u) {
+    if (!name) return; // a late event for something already finished
+    let tray = document.getElementById("uptray");
+    if (!tray) { tray = h("div", { id: "uptray", class: "uptray" }); document.body.appendChild(tray); }
+    const bar = h("i"), txt = h("small", {}, "Preparing\u2026");
+    const row = h("div", { class: "uprow" }, h("div", { class: "upn" }, h("b", {}, name), txt), h("div", { class: "upbar" }, bar));
+    tray.appendChild(row);
+    u = { row, bar, txt };
+    uploads.set(id, u);
+  }
+  if (total > 0) {
+    const pct = Math.min(100, Math.round((sent / total) * 100));
+    u.bar.style.width = pct + "%";
+    u.txt.textContent = sent >= total ? "Finishing\u2026" : `${pct}% \u00B7 ${fmtSize(sent)} of ${fmtSize(total)}`;
+  }
+}
+function uploadDone(id, ok) {
+  const u = uploads.get(id);
+  if (!u) return;
+  uploads.delete(id);
+  u.bar.style.width = "100%";
+  u.row.classList.add(ok ? "ok" : "bad");
+  u.txt.textContent = ok ? "Sent" : "Failed";
+  setTimeout(() => u.row.classList.add("out"), ok ? 700 : 2500);
+  setTimeout(() => u.row.remove(), ok ? 1000 : 2800);
+}
+
+async function pickFiles(opts) {
+  const sel = await window.__TAURI__.dialog.open({ multiple: true, ...opts });
+  return sel ? [].concat(sel) : [];
+}
+
+$("attach").onclick = async () => sendFiles(await pickFiles({}));
+
+// Drag & drop gives real file paths, so nothing is read into the webview.
+window.__TAURI__.webview.getCurrentWebview().onDragDropEvent((e) => {
+  const t = e.payload.type;
+  if (t === "enter" || t === "over") $("drop").hidden = !current;
+  else if (t === "leave") $("drop").hidden = true;
+  else if (t === "drop") { $("drop").hidden = true; sendFiles(e.payload.paths); }
+});
+
+// ---- sticker panel --------------------------------------------------------
+
+function renderStickerGrid(list) {
+  const g = $("sgrid");
+  if (!list.length) {
+    g.innerHTML = '<div class="empty">No stickers yet. Hover a received sticker and click ★, or use + Add with a WebP file.</div>';
+    return;
+  }
+  g.replaceChildren(...list.map((p) => {
+    const i = document.createElement("img");
+    i.loading = "lazy"; i.src = convertFileSrc(p);
+    i.onclick = async () => {
+      if (!current) return;
+      $("stickers").hidden = true;
+      const chat = current.jid;
+      // Show it right away (dimmed) and swap in the real message once the server accepts it.
+      const tmp = { id: "tmp-" + nextId, chat, from_me: true, is_group: false, kind: "sticker", text: "", sender: "",
+        ts: Math.floor(Date.now() / 1000), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true };
+      onMessage(tmp);
+      const r = await call({ cmd: "send_sticker", to: chat, path: p });
+      const i = curMsgs.indexOf(tmp);
+      if (i >= 0) { curMsgs.splice(i, 1); $("msgs").children[i]?.remove(); }
+      if (r.ok) onMessage({ ...r.message, noFx: true }); // the dimmed copy already did the entrance: do not bounce again
+      else toast("Send failed: " + r.error);
+    };
+    const w = document.createElement("div");
+    w.className = "sitem";
+    const x = document.createElement("button");
+    x.type = "button"; x.className = "srm"; x.title = "Remove from favourites"; x.textContent = "\u2715";
+    x.onclick = async (e) => {
+      e.stopPropagation();
+      const r = await call({ cmd: "remove_sticker", path: p });
+      if (r.ok) { renderStickerGrid(r.stickers || []); toast("Sticker removed"); } else toast("Couldn't remove: " + r.error);
+    };
+    w.append(i, x);
+    return w;
+  }));
+}
+
+$("sbtn").onclick = async () => {
+  const p = $("stickers");
+  p.hidden = !p.hidden;
+  if (!p.hidden) renderStickerGrid((await call({ cmd: "stickers" })).stickers || []);
+};
+
+$("sadd").onclick = async () => {
+  const paths = await pickFiles({ filters: [{ name: "WebP stickers", extensions: ["webp"] }] });
+  let list;
+  for (const path of paths) {
+    const r = await call({ cmd: "add_sticker", path });
+    if (r.ok) list = r.stickers; else toast("Couldn't add: " + r.error);
+  }
+  if (list) renderStickerGrid(list);
+};
+
+$("search").oninput = () => { if (!sideOpen) setSide(true); renderChats(); };
+$("search").onkeydown = (e) => {
+  if (e.key === "Enter" && visible[0]) { openChat(visible[0]); $("search").value = ""; renderChats(); }
+  else if (e.key === "Escape") { $("search").value = ""; renderChats(); $("input").focus(); }
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { $("stickers").hidden = true; document.querySelector(".lb")?.remove(); $("rcpt").hidden = true; clearReply(); clearPaste(); cancelRecording(); closeModal(); }
+  else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); $("search").focus(); $("search").select(); }
+  else if (e.ctrlKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && visible.length) {
+    // Ctrl+Up/Down: previous / next chat in the list
+    e.preventDefault();
+    const i = visible.indexOf(current);
+    const n = e.key === "ArrowDown" ? Math.min(visible.length - 1, i + 1) : Math.max(0, i - 1);
+    openChat(visible[i < 0 ? 0 : n]);
+  }
+});
+
+// ---- @mention picker --------------------------------------------------------
+
+const groupMembers = new Map(); // group jid -> [{jid, user, phone, name}]
+let mentionPicks = [];          // people inserted into the composer: {name, jid, user}
+let mentionList = [], mentionSel = 0, mentionAt = -1;
+
+const memberName = (x) => x.name || pushNames.get(x.user) || x.phone || x.user;
+
+function loadMembers(c) {
+  if (!c.jid.endsWith("@g.us") || groupMembers.has(c.jid)) return;
+  call({ cmd: "group_members", chat: c.jid }).then((r) => { if (r.ok) groupMembers.set(c.jid, r.members || []); });
+}
+
+function closeMentions() { $("mentions").hidden = true; mentionList = []; mentionSel = 0; }
+
+function renderMentions() {
+  const box = $("mentions");
+  box.replaceChildren(...mentionList.map((x, i) => {
+    const row = document.createElement("div");
+    row.className = "mi" + (i === mentionSel ? " sel" : "");
+    row.innerHTML = "<span></span><span></span>";
+    row.firstChild.textContent = memberName(x);
+    row.lastChild.textContent = x.phone ? "+" + x.phone : "";
+    row.onmousedown = (e) => { e.preventDefault(); pickMention(x); }; // keep focus in the input
+    return row;
+  }));
+  box.hidden = !mentionList.length;
+  box.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+}
+
+// Open the picker when the text just before the caret is "@query" at a word start in a group.
+function updateMentionPicker() {
+  const inp = $("input");
+  const members = current && groupMembers.get(current.jid);
+  const m = /(^|\s)@([^\s@]*)$/.exec(inp.value.slice(0, inp.selectionStart));
+  if (!m || !members) return closeMentions();
+  const q = m[2].toLowerCase();
+  mentionAt = m.index + m[1].length;
+  const starts = (x) => memberName(x).toLowerCase().startsWith(q);
+  mentionList = members
+    .filter((x) => !q || memberName(x).toLowerCase().includes(q) || (x.phone || x.user).includes(q))
+    .sort((a, b) => starts(b) - starts(a))
+    .slice(0, 8);
+  mentionSel = Math.min(mentionSel, Math.max(0, mentionList.length - 1));
+  renderMentions();
+}
+
+function pickMention(x) {
+  const inp = $("input");
+  const name = memberName(x).replace(/\s+/g, " ").trim();
+  const caret = inp.selectionStart;
+  inp.value = inp.value.slice(0, mentionAt) + "@" + name + " " + inp.value.slice(caret);
+  const pos = mentionAt + name.length + 2;
+  inp.setSelectionRange(pos, pos);
+  if (!mentionPicks.some((p) => p.jid === x.jid && p.name === name)) mentionPicks.push({ name, jid: x.jid, user: x.user });
+  closeMentions();
+  inp.focus();
+}
+
+$("input").addEventListener("input", updateMentionPicker);
+$("input").addEventListener("input", noteTyping);
+$("input").addEventListener("input", autosize);
+// The box grows with its text (up to a limit, then scrolls). Enter sends, Shift+Enter starts a new line.
+function autosize() {
+  const i = $("input");
+  i.style.height = "auto";
+  const h = Math.min(i.scrollHeight, 150);
+  i.style.height = h + "px";
+  i.style.overflowY = i.scrollHeight > 150 ? "auto" : "hidden"; // no scrollbar flash while it resizes
+}
+$("input").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+  if (!$("mentions").hidden && mentionList.length) return; // the @mention picker owns Enter while open
+  e.preventDefault();
+  $("composer").onsubmit({ preventDefault() {} });
+});
+$("input").addEventListener("click", updateMentionPicker);
+$("input").addEventListener("blur", closeMentions);
+$("input").addEventListener("keyup", (e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateMentionPicker(); });
+$("input").addEventListener("keydown", (e) => {
+  if ($("mentions").hidden || !mentionList.length) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    mentionSel = (mentionSel + (e.key === "ArrowDown" ? 1 : -1) + mentionList.length) % mentionList.length;
+    renderMentions();
+  } else if (e.key === "Enter" || e.key === "Tab") {
+    e.preventDefault(); // Enter must pick the person, not send the message
+    pickMention(mentionList[mentionSel]);
+  } else if (e.key === "Escape") {
+    e.stopPropagation();
+    closeMentions();
+  }
+});
+// ---- typing indicators ------------------------------------------------------
+
+const TYPING_TTL = 8000;  // WhatsApp refreshes "composing" every few seconds; expire if the "paused" is lost
+const typing = new Map(); // chat jid -> Map(user jid -> {media, timer})
+
+function typingLabel(c) {
+  const t = typing.get(c.jid);
+  if (!t || !t.size) return "";
+  const users = [...t.entries()];
+  const verb = (media) => (media === "audio" ? "recording audio\u2026" : "typing\u2026");
+  if (!c.jid.endsWith("@g.us")) return verb(users[0][1].media);
+  if (users.length === 1) return `${nameOf(users[0][0])} is ${verb(users[0][1].media)}`;
+  if (users.length === 2) return `${nameOf(users[0][0])} and ${nameOf(users[1][0])} are typing\u2026`;
+  return `${users.length} people are typing\u2026`;
+}
+
+// The "typing" chip lives inside the text box, at its right end: the typer's picture plus bouncing dots.
+// It floats inside the box, so nothing around it moves and no message is covered.
+let typerShown = "";
+function updateTypingBar() {
+  const bar = $("typingbar");
+  const label = current ? typingLabel(current) : "";
+  bar.hidden = !label;
+  $("ttext").textContent = label.replace(/\u2026$/, "");
+  bar.title = label.replace(/\u2026$/, "");
+  $("input").parentElement?.classList?.toggle("typing", !!label);
+  if (!label) return;
+  const first = [...typing.get(current.jid).keys()][0];
+  const jid = current.jid.endsWith("@g.us") ? bareJid(first) : current.jid;
+  if (jid === typerShown && $("tav").firstChild) return;
+  typerShown = jid;
+  const el = document.createElement("div");
+  el.className = "av tav";
+  el._c = { jid, name: nameOf(jid) || chats.get(jid)?.name || "" };
+  paintAvatar(el, el._c);
+  let set = avatarEls.get(jid);
+  if (!set) avatarEls.set(jid, (set = new Set()));
+  set.add(el);
+  if (!avatarURL.has(jid)) msgLazy.observe(el);
+  $("tav").replaceChildren(el);
+}
+function typingChanged(chat) {
+  renderChats();
+  if (current && current.jid === chat) updateTypingBar();
+}
+
+function clearTyping(chat, user) {
+  const t = typing.get(chat), e = t?.get(user);
+  if (!e) return;
+  clearTimeout(e.timer);
+  t.delete(user);
+  typingChanged(chat);
+}
+
+function onTyping(m) {
+  let t = typing.get(m.chat);
+  if (!t) typing.set(m.chat, (t = new Map()));
+  const old = t.get(m.user);
+  if (old) clearTimeout(old.timer);
+  if (m.state === "composing") {
+    t.set(m.user, { media: m.media || "", timer: setTimeout(() => clearTyping(m.chat, m.user), TYPING_TTL) });
+  } else t.delete(m.user);
+  typingChanged(m.chat);
+}
+
+// Our own typing: "composing" at most every 4 s while the box has text, "paused" after 3 s idle,
+// when the box empties, on send, when switching chats, or when the window loses focus.
+let typingTo = null, typingSentAt = 0, typingTimer = null;
+
+function stopTyping() {
+  clearTimeout(typingTimer);
+  if (typingTo) { call({ cmd: "typing", chat: typingTo, state: "paused" }); typingTo = null; }
+}
+
+function noteTyping() {
+  if (!current) return;
+  if (!$("input").value.trim()) return stopTyping();
+  const now = Date.now();
+  if (typingTo !== current.jid) stopTyping();
+  if (typingTo !== current.jid || now - typingSentAt > 4000) {
+    typingTo = current.jid; typingSentAt = now;
+    call({ cmd: "typing", chat: typingTo, state: "composing" });
+  }
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 3000);
+}
+
+// Appear online only while the window is focused; an always-online companion can stop WhatsApp
+// from notifying the phone.
+function sendPresence() {
+  const on = document.hasFocus() && !document.hidden;
+  if (!on) stopTyping();
+  call({ cmd: "presence", available: on });
+}
+window.addEventListener("focus", sendPresence);
+window.addEventListener("blur", sendPresence);
+document.addEventListener("visibilitychange", sendPresence);
+// ---- read receipts ------------------------------------------------------------
+
+// "Viewing" = the window is focused and visible. Only then do messages count as read.
+const viewing = () => document.hasFocus() && !document.hidden;
+
+function markCurrentRead() {
+  if (!current || !viewing()) return;
+  if (current.unread) { current.unread = 0; renderChats(); }
+  call({ cmd: "read", chat: current.jid }); // the core also retries receipts that failed earlier
+}
+window.addEventListener("focus", markCurrentRead);
+document.addEventListener("visibilitychange", markCurrentRead);
+
+let sendReceipts = true;
+
+async function loadSettings() {
+  const r = await call({ cmd: "settings" });
+  if (r.ok && r.settings) sendReceipts = !!r.settings.send_receipts;
+}
+
+async function setReceipts(next) {
+  const r = await call({ cmd: "set_setting", key: "send_receipts", value: next });
+  if (!r.ok) { toast("Couldn't change the setting: " + r.error); return false; }
+  sendReceipts = next;
+  return true;
+}
+// ---- pasting images -----------------------------------------------------------
+
+const MAX_PASTE = 11 * 1024 * 1024;
+let pasted = null; // {b64, url}: an image waiting to be sent, with the text box as its caption
+
+function clearPaste() {
+  if (pasted) URL.revokeObjectURL(pasted.url);
+  pasted = null;
+  $("pastebar").hidden = true;
+}
+$("pclose").onclick = clearPaste;
+
+const readAsBase64 = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(",")[1] || "");
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(file);
+});
+
+async function onPaste(e) {
+  if (!current || e.target?.id === "search") return;
+  const cd = e.clipboardData;
+  if (!cd) return;
+  // Word, Excel and web pages put text plus a rendered picture on the clipboard: keep pasting the text.
+  if (cd.getData("text/plain")) return;
+  let file = [...(cd.files || [])].find((f) => f.type.startsWith("image/"));
+  if (!file) for (const it of cd.items || []) if (it.kind === "file" && it.type.startsWith("image/")) { file = it.getAsFile(); break; }
+  if (!file) return;
+  e.preventDefault();
+  if (file.size > MAX_PASTE) return toast("Image too large to paste (max 11 MB)");
+  try {
+    const b64 = await readAsBase64(file);
+    clearPaste();
+    pasted = { b64, url: URL.createObjectURL(file) };
+    $("pimg").src = pasted.url;
+    $("pinfo").textContent = `${fmtSize(file.size)} \u00B7 add a caption and press Enter`;
+    $("pastebar").hidden = false;
+    $("input").focus();
+  } catch (_) { toast("Couldn't read the pasted image"); }
+}
+document.addEventListener("paste", onPaste);
+
+async function sendPasted(caption) {
+  const p = pasted, to = current.jid;
+  clearPaste();
+  toast("Sending image\u2026");
+  const r = await call({ cmd: "send_image_data", to, data: p.b64, text: caption });
+  if (!r.ok) return toast("Send failed: " + r.error);
+  if (r.message) onMessage(r.message);
+}
+// ---- voice messages -------------------------------------------------------
+
+let starting = false;
+let rec = null;     // recording in progress: { mr, chunks, stream, started, timer, mode, to }
+let review = null;  // a finished recording waiting to be previewed / sent: { blob, to, secs, decoded, rendered }
+let voiceFx = "none";
+let pv = null;      // preview playback: { ctx, src }
+const MAX_REC_SECONDS = 600;
+
+function recSupported() { return !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder); }
+
+async function startRecording() {
+  if (!current || rec || review || starting) return;
+  if (!recSupported()) return toast("Recording is not available in this window");
+  let stream;
+  starting = true; // WebView2 may ask for permission first: show that something is happening right away
+  $("recbar").hidden = false; $("rectext").textContent = "Waiting for the microphone…"; $("rectime").textContent = "";
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { starting = false; paintRecording(); return toast("Microphone unavailable: " + (e.message || e.name || "permission denied")); }
+  starting = false;
+  const type = ["audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+  if (!type) { paintRecording(); stream.getTracks().forEach((t) => t.stop()); return toast("This system cannot record Opus audio"); }
+  const mr = new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 32000 });
+  const r = rec = { mr, chunks: [], stream, started: Date.now(), to: current.jid, mode: "cancel" };
+  mr.ondataavailable = (e) => { if (e.data.size) r.chunks.push(e.data); };
+  mr.onstop = async () => {
+    clearInterval(r.timer);
+    call({ cmd: "typing", chat: r.to, state: "paused", key: "audio" });
+    r.stream.getTracks().forEach((t) => t.stop());
+    if (rec === r) rec = null;
+    const secs = (Date.now() - r.started) / 1000;
+    if (r.mode !== "cancel" && secs < 0.6) { paintRecording(); return toast("Recording too short"); }
+    const blob = new Blob(r.chunks, { type: "audio/webm" });
+    if (r.mode === "review") review = { blob, to: r.to, secs };
+    paintRecording();
+    if (r.mode === "send") sendVoiceBlob(blob, r.to, voiceFx);
+  };
+  mr.start(500);
+  const ping = () => call({ cmd: "typing", chat: r.to, state: "composing", key: "audio" }); // "recording audio…" for the other side
+  ping();
+  r.timer = setInterval(() => {
+    if (Math.floor((Date.now() - r.started) / 250) % 12 === 11) ping(); // WhatsApp expires it after a few seconds
+    const s = Math.floor((Date.now() - r.started) / 1000);
+    $("rectime").textContent = fmtDur(s);
+    if (s >= MAX_REC_SECONDS) finishRecording(true);
+  }, 250);
+  paintRecording();
+}
+
+// Effect chips live in two places: the recording/review bar and the pop-up beside the mic (so the effect
+// can be chosen before recording). They share one selection, which stays until changed.
+function fxChips(afterPick) {
+  const list = window.VoiceFx ? VoiceFx.FX : [];
+  return list.map((f) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "fxchip" + (f.id === voiceFx ? " sel" : ""); b.title = f.name; b.dataset.fx = f.id;
+    b.textContent = f.emoji + " " + f.name;
+    b.onclick = () => { voiceFx = f.id; stopPreview(); renderFx(); if (afterPick) afterPick(); };
+    return b;
+  });
+}
+
+function renderFx() {
+  $("fxrow").replaceChildren(...fxChips());
+  $("fxpop").replaceChildren(...fxChips(() => { $("fxpop").hidden = true; }));
+  const f = window.VoiceFx && VoiceFx.FX.find((x) => x.id === voiceFx);
+  const active = !!f && f.id !== "none";
+  if (active) $("fxbtn").textContent = f.emoji;
+  else if (FX_ICON) $("fxbtn").innerHTML = FX_ICON;
+  $("fxbtn").title = "Voice effect: " + (f ? f.name : "Original");
+  $("fxbtn").classList.toggle("on", active);
+}
+const FX_ICON = $("fxbtn").innerHTML; // the sparkle shown when no effect is chosen
+$("fxbtn").onclick = (e) => { e.stopPropagation(); const p = $("fxpop"); p.hidden = !p.hidden; if (!p.hidden) renderFx(); };
+document.addEventListener("click", (e) => { const p = $("fxpop"); if (!p.hidden && !p.contains(e.target)) p.hidden = true; });
+renderFx();
+function paintRecording() {
+  const on = !!(rec || review);
+  $("recbar").hidden = !on;
+  $("mic").classList.toggle("rec", !!rec);
+  $("composer").classList.toggle("rec", !!rec);
+  $("recdot").hidden = !rec;
+  $("recstop").hidden = !rec;
+  $("recpv").hidden = !review;
+  $("recsend").hidden = !review;
+  $("rectext").textContent = rec ? "Recording\u2026 pick an effect, then Enter sends, Esc cancels" : review ? "Ready \u2014 preview, pick an effect, then send" : "";
+  $("rectime").textContent = review ? fmtDur(Math.round(review.secs)) : "0:00";
+  $("input").placeholder = rec ? "\u25CF Recording a voice message\u2026" : review ? "Voice message ready" : "Type a message";
+  renderFx();
+}
+
+function finishRecording(how) { // true: stop and send, "review": stop and keep, false: stop and discard
+  if (!rec) return;
+  rec.mode = how === true ? "send" : how === "review" ? "review" : "cancel";
+  if (rec.mr.state !== "inactive") rec.mr.stop();
+}
+function cancelRecording() {
+  if (rec) finishRecording(false);
+  if (review) { stopPreview(); review = null; paintRecording(); }
+}
+
+function stopPreview() {
+  if (pv) { try { pv.src.stop(); } catch (_) { /* already stopped */ } pv.ctx.close?.(); pv = null; }
+  $("recpv").textContent = "\u25B6";
+}
+
+async function decodeRecording(blob) {
+  const ctx = new AudioContext({ sampleRate: 48000 });
+  try { return await ctx.decodeAudioData(await blob.arrayBuffer()); } finally { ctx.close?.(); }
+}
+
+async function togglePreview() {
+  if (pv) return stopPreview();
+  if (!review) return;
+  const r = review, ctx = new AudioContext({ sampleRate: 48000 });
+  try {
+    r.decoded ||= await ctx.decodeAudioData(await r.blob.arrayBuffer());
+    let buf = r.decoded;
+    if (voiceFx !== "none") {
+      r.rendered ||= {};
+      r.rendered[voiceFx] ||= await VoiceFx.render(r.decoded, voiceFx);
+      const pcm = r.rendered[voiceFx];
+      buf = ctx.createBuffer(1, pcm.length, 48000); buf.copyToChannel(pcm, 0);
+    }
+    if (review !== r) return ctx.close?.();
+    const src = ctx.createBufferSource();
+    src.buffer = buf; src.connect(ctx.destination);
+    src.onended = () => { if (pv && pv.src === src) stopPreview(); };
+    pv = { ctx, src };
+    src.start();
+    $("recpv").textContent = "\u275A\u275A";
+  } catch (e) { ctx.close?.(); toast("Cannot preview: " + (e.message || e)); }
+}
+
+function sendReview() {
+  if (!review) return;
+  const r = review;
+  stopPreview(); review = null; paintRecording();
+  sendVoiceBlob(r.blob, r.to, voiceFx);
+}
+
+// Sends a recording, applying the chosen effect first. "Original" sends the recording untouched.
+async function sendVoiceBlob(blob, to, fx) {
+  try {
+    let res;
+    if (fx === "none" || !window.VoiceFx) {
+      toast("Sending voice message\u2026");
+      res = await call({ cmd: "send_voice", to, data: await readAsBase64(blob) });
+    } else {
+      toast("Applying " + (VoiceFx.FX.find((f) => f.id === fx)?.name || "effect") + "\u2026");
+      const pcm = await VoiceFx.render(await decodeRecording(blob), fx);
+      const enc = await VoiceFx.encodeOpus(pcm);
+      res = await call({ cmd: "send_voice_opus", to, data: bytesToBase64(VoiceFx.pack(enc.head, enc.packets)) });
+    }
+    if (!res.ok) return toast("Send failed: " + res.error);
+    if (res.message) onMessage(res.message);
+    toast("Sent");
+  } catch (e) { toast("Send failed: " + (e.message || e)); }
+}
+
+$("mic").onclick = () => (rec ? finishRecording(true) : review ? sendReview() : startRecording());
+$("recx").onclick = cancelRecording;
+$("recstop").onclick = () => finishRecording("review");
+$("recsend").onclick = sendReview;
+$("recpv").onclick = togglePreview;
+// ---- modal helpers --------------------------------------------------------
+
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e[k] = v;
+    else if (v !== undefined && v !== false) e[k] = v;
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
+  return e;
+}
+function openModal(...nodes) {
+  const close = h("button", { type: "button", class: "mclose", title: "Close", onclick: closeModal }, "\u2715");
+  $("mbox").replaceChildren(h("div", { class: "mscroll" }, close, ...nodes));
+  $("modal").hidden = false;
+}
+function closeModal() { $("modal").hidden = true; $("mbox").replaceChildren(); $("mbox").className = "mbox"; }
+$("modal").onmousedown = (e) => { if (e.target === $("modal")) closeModal(); };
+
+// ---- group settings ---------------------------------------------------------
+
+let contactCache = null; // loaded once per session, refreshed when the new-chat panel opens
+async function loadContacts(force) {
+  if (contactCache && !force) return contactCache;
+  const r = await call({ cmd: "contacts" });
+  if (r.ok) contactCache = r.contacts || [];
+  return contactCache || [];
+}
+
+async function groupAction(chat, req, okText) {
+  const r = await call({ chat, ...req });
+  if (!r.ok) { toast("Failed: " + r.error); return null; }
+  if (okText) toast(okText);
+  return r;
+}
+
+// iOS-style "inset grouped" building blocks for the info panels: a card of rows with hairline dividers.
+const iCard = (...rows) => h("div", { class: "icard" }, rows.flat().filter(Boolean));
+const iRow = (...kids) => h("div", { class: "irow" }, kids.flat().filter(Boolean));
+const iHead = (t) => h("div", { class: "ihead" }, t);
+const pillBtn = (label, onclick, kind) => h("button", { type: "button", class: "ipill" + (kind ? " " + kind : ""), onclick }, label);
+const copyText = async (txt, ok) => { try { await navigator.clipboard.writeText(txt); toast(ok); } catch { toast(txt); } };
+
+async function openGroupPanel() {
+  const c = current;
+  if (!c || !c.jid.endsWith("@g.us")) return;
+  const r = await call({ cmd: "group_info", chat: c.jid });
+  if (current !== c) return;
+  if (!r.ok) return toast("Could not load the group: " + r.error);
+  const admin = r.self_admin;
+  const canEdit = admin || !r.locked; // "only admins edit info" stops members
+  const reload = () => { if (current === c && !$("modal").hidden) openGroupPanel(); };
+  const set = async (key, extra, msg) => { const x = await groupAction(c.jid, { cmd: "group_set", key, ...extra }, msg); if (x) reload(); return x; };
+  const act = async (req, msg) => { if (await groupAction(c.jid, req, msg)) reload(); };
+
+  const av = h("span", { class: "av hero" }); paintAvatar(av, { jid: c.jid, name: r.name || display(c) });
+  const hero = h("div", { class: "hero-wrap" }, av, h("h2", { class: "hero-name" }, r.name || display(c)),
+    h("div", { class: "dim" }, `Group \u00B7 ${r.members.length} member${r.members.length === 1 ? "" : "s"}`),
+    h("div", { class: "hero-actions" },
+      canEdit ? pillBtn("Change photo", async () => {
+        const [p] = await pickFiles({ multiple: false, filters: [{ name: "Pictures", extensions: ["jpg", "jpeg", "png", "webp", "gif"] }] });
+        if (p) act({ cmd: "group_photo", path: p }, "Photo changed");
+      }) : null,
+      canEdit ? pillBtn("Remove photo", () => { if (confirm("Remove the group photo?")) act({ cmd: "group_photo", path: "" }, "Photo removed"); }, "ghost") : null));
+
+  const nameIn = h("input", { type: "text", value: r.name || "", maxLength: 25, disabled: !canEdit, class: "iinput", placeholder: "Group name" });
+  const topicIn = h("textarea", { value: r.topic || "", maxLength: 2048, disabled: !canEdit, class: "iinput", placeholder: "Add a group description", rows: 3 });
+  const info = iCard(
+    iRow(h("span", { class: "ilabel" }, "Name"), nameIn, canEdit ? pillBtn("Save", () => set("name", { text: nameIn.value }, "Name changed")) : null),
+    iRow(h("span", { class: "ilabel top" }, "About"), topicIn, canEdit ? pillBtn("Save", () => set("topic", { text: topicIn.value }, "Description saved")) : null));
+
+  const dis = h("select", { class: "isel", disabled: !canEdit, onchange: () => set("disappearing", { seconds: +dis.value }, "Saved") },
+    [[0, "Off"], [86400, "24 hours"], [604800, "7 days"], [7776000, "90 days"]].map(([v, t]) => h("option", { value: v, selected: v === r.disappearing }, t)));
+  const settings = iCard(
+    iRow(h("span", { class: "stx" }, h("b", {}, "Disappearing messages"), h("small", {}, "New messages vanish after this time")), dis),
+    switchRow("Only admins can send", "Everyone else can read but not write", r.announce, (v) => set("announce", { value: v }, "Saved").then((x) => !!x), !admin),
+    switchRow("Only admins can edit info", "Name, photo, description and timer", r.locked, (v) => set("locked", { value: v }, "Saved").then((x) => !!x), !admin));
+
+  const members = r.members.slice().sort((a, b) => (b.admin - a.admin) || (a.name || a.user).localeCompare(b.name || b.user));
+  const rows = members.map((p) => {
+    const nm = p.name || (p.phone ? "+" + p.phone : "Member");
+    const mav = h("span", { class: "av" }); paintAvatar(mav, { jid: p.jid, name: nm });
+    const tags = [];
+    if (admin && !p.me) {
+      tags.push(pillBtn(p.admin ? "Remove admin" : "Make admin", () => act({ cmd: "group_participants", action: p.admin ? "demote" : "promote", jids: [p.jid] }, "Saved"), "ghost"));
+      if (!p.owner) tags.push(pillBtn("Remove", () => { if (confirm(`Remove ${nm} from the group?`)) act({ cmd: "group_participants", action: "remove", jids: [p.jid] }, "Removed"); }, "danger"));
+    }
+    return iRow(mav, h("span", { class: "iname", title: p.phone ? "+" + p.phone : "" }, nm + (p.me ? " (you)" : "")),
+      p.owner ? h("span", { class: "itag" }, "owner") : p.admin ? h("span", { class: "itag" }, "admin") : null, tags);
+  });
+  const memberCards = [iCard(rows)];
+  if (admin) {
+    const q = h("input", { type: "text", class: "iinput", placeholder: "Add people\u2026 search your contacts" });
+    const res = h("div", { class: "ires" });
+    const inGroup = new Set(r.members.flatMap((p) => [p.jid, p.phone && p.phone + "@s.whatsapp.net"].filter(Boolean)));
+    q.oninput = async () => {
+      const t = q.value.trim().toLowerCase();
+      const hits = t ? (await loadContacts()).filter((x) => !inGroup.has(x.jid) && (x.name.toLowerCase().includes(t) || (x.phone || "").includes(t.replace(/\D/g, "") || "\0"))).slice(0, 8) : [];
+      res.replaceChildren(...hits.map((x) => iRow(h("span", { class: "iname" }, x.name, " ", h("small", { class: "dim" }, x.phone ? "+" + x.phone : "")),
+        pillBtn("Add", () => act({ cmd: "group_participants", action: "add", jids: [x.jid] }, "Added " + x.name)))));
+    };
+    memberCards.push(iCard(iRow(q), res));
+  }
+
+  const invite = iCard(
+    iRow(h("span", { class: "iname" }, "Invite link"), pillBtn("Copy", async () => { const x = await groupAction(c.jid, { cmd: "group_invite", value: false }); if (x) copyText(x.link, "Link copied"); }, "ghost"),
+      admin ? pillBtn("Reset", async () => { if (!confirm("Revoke the old invite link and create a new one?")) return; const x = await groupAction(c.jid, { cmd: "group_invite", value: true }); if (x) copyText(x.link, "New link copied"); }, "ghost") : null));
+  const leave = iCard(h("button", { type: "button", class: "irow-danger", onclick: async () => { if (confirm(`Leave "${r.name || display(c)}"?`) && await groupAction(c.jid, { cmd: "group_leave" }, "You left the group")) closeModal(); } }, "Leave group"));
+
+  openModal(hero, iHead("Info"), info, iHead("Settings"), settings, iHead(`Members \u00B7 ${r.members.length}`), ...memberCards, iHead("Invite"), invite, h("div", { class: "igap" }), leave);
+  $("mbox").className = "mbox wide ios";
+}$("ginfo").onclick = () => (current && current.jid.endsWith("@g.us") ? openGroupPanel() : openDmPanel());
+
+// ---- one-to-one chat settings ---------------------------------------------------
+
+async function openDmPanel() {
+  const c = current;
+  if (!c || c.jid.endsWith("@g.us")) return;
+  const r = await call({ cmd: "dm_info", chat: c.jid });
+  if (current !== c) return;
+  if (!r.ok) return toast("Could not load this chat: " + r.error);
+  const reload = () => { if (current === c && !$("modal").hidden) openDmPanel(); };
+  const nm = r.name || c.name || (r.phone ? "+" + r.phone : c.jid.split("@")[0]);
+  const av = h("span", { class: "av hero" }); paintAvatar(av, { jid: c.jid, name: nm });
+  const hero = h("div", { class: "hero-wrap" }, av, h("h2", { class: "hero-name" }, nm), r.phone ? h("div", { class: "dim" }, "+" + r.phone) : null);
+  const dis = h("select", { class: "isel", onchange: async () => { if (await groupAction(c.jid, { cmd: "dm_disappearing", seconds: +dis.value }, "Saved")) reload(); } },
+    [[0, "Off"], [86400, "24 hours"], [604800, "7 days"], [7776000, "90 days"]].map(([v, t]) => h("option", { value: v, selected: v === r.disappearing }, t)));
+  const about = r.about ? [iHead("About"), iCard(iRow(h("span", { class: "iabout" }, r.about)))] : [];
+  const settings = iCard(iRow(h("span", { class: "stx" }, h("b", {}, "Disappearing messages"), h("small", {}, "Shows the timer last seen in this chat")), dis));
+  const block = iCard(h("button", { type: "button", class: r.blocked ? "irow-accent" : "irow-danger", onclick: async () => {
+    if (!r.blocked && !confirm(`Block ${nm}? They will not be able to message or call you.`)) return;
+    if (await groupAction(c.jid, { cmd: "dm_block", value: !r.blocked }, r.blocked ? "Unblocked" : "Blocked")) reload();
+  } }, r.blocked ? "Unblock" : "Block " + nm));
+  openModal(hero, ...about, iHead("Settings"), settings, h("div", { class: "igap" }), block);
+  $("mbox").className = "mbox wide ios";
+}
+// ---- new chat / contacts ------------------------------------------------------
+
+async function openNewChat() {
+  const q = h("input", { type: "text", placeholder: "Search contacts, or type a phone number with country code", autofocus: true });
+  const res = h("div", { class: "mlist" });
+  let seq = 0;
+  const start = (jid, name) => {
+    closeModal();
+    const c = chatFor(jid);
+    if (name && !c.name) c.name = name;
+    renderChats();
+    openChat(c);
+  };
+  const paint = async () => {
+    const mine = ++seq, t = q.value.trim(), lt = t.toLowerCase(), digits = t.replace(/\D/g, "");
+    const all = await loadContacts();
+    if (mine !== seq) return;
+    const hits = (lt ? all.filter((x) => x.name.toLowerCase().includes(lt) || (digits && (x.phone || "").includes(digits))) : all).slice(0, 60);
+    const rows = hits.map((x) => h("div", { class: "mitem", onclick: () => start(x.jid, x.name), style: "cursor:pointer" },
+      (() => { const av = h("span", { class: "av" }); paintAvatar(av, { jid: x.jid, name: x.name }); return av; })(),
+      h("span", { class: "nm" }, x.name), h("small", {}, x.phone ? "+" + x.phone : "")));
+    if (digits.length >= 7 && /^[+\d\s()\-.]+$/.test(t)) {
+      rows.unshift(h("div", { class: "mitem", style: "cursor:pointer", onclick: async () => {
+        const r = await call({ cmd: "lookup", query: t });
+        if (!r.ok) return toast(r.error);
+        if (!r.found) return toast("+" + r.phone + " is not on WhatsApp");
+        start(r.jid, r.name);
+      } }, h("span", { class: "nm" }, "Message +" + digits), h("small", {}, "check WhatsApp")));
+    }
+    if (!rows.length) rows.push(h("div", { class: "mitem" }, h("small", {}, all.length ? "No matches" : "No contacts synced yet. Type a full phone number to start a chat.")));
+    res.replaceChildren(...rows);
+  };
+  q.oninput = paint;
+  openModal(h("h2", {}, "New chat"), q, res);
+  q.focus();
+  paint();
+  loadContacts(true).then(paint);
+}
+$("newbtn").onclick = openNewChat;
+// ---- settings panel -------------------------------------------------------------
+
+function switchRow(title, sub, on, onChange, disabled) {
+  const cb = h("input", { type: "checkbox", checked: !!on, class: "tgi", disabled: !!disabled });
+  const row = h("label", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, title), h("small", {}, sub)), cb, h("span", { class: "tg" }));
+  cb.onchange = async () => { const want = cb.checked; if ((await onChange(want)) === false) cb.checked = !want; };
+  return row;
+}
+
+// Load a picture, shrink it (long side 1600 px, JPEG) so it fits in localStorage, and use it as the chat background.
+function pictureToDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(img.naturalWidth * k)); cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      resolve(cv.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not a readable picture")); };
+    img.src = url;
+  });
+}
+
+function backgroundControls() {
+  const W = WaTheme, bg = W.bg;
+  const pick = (next) => { if (W.setBg(next) === false) toast("That picture is too large to save"); openSettings(); };
+  const sw = (label, sel, style, onclick, title) => { const b = h("button", { type: "button", class: "bgsw" + (sel ? " sel" : ""), title: title || label, style }, label); b.onclick = onclick; return b; };
+  const row = h("div", { class: "bgrow" },
+    sw("None", bg.kind === "none", "", () => pick({ kind: "none", value: "" })),
+    W.PRESETS.map((p) => sw("", bg.kind === "preset" && bg.value === p.id, "background:" + p.css, () => pick({ kind: "preset", value: p.id }), p.name)));
+  const color = h("input", { type: "color", value: bg.kind === "color" ? bg.value : "#1f2a36", title: "Solid colour" });
+  color.onchange = () => pick({ kind: "color", value: color.value });
+  const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true });
+  file.onchange = async () => {
+    const f = file.files && file.files[0];
+    if (!f) return;
+    if (f.size > 25 * 1024 * 1024) return toast("Pick a picture under 25 MB");
+    try { pick({ kind: "image", value: await pictureToDataURL(f) }); } catch (e) { toast("Could not use that picture: " + (e.message || e)); }
+  };
+  const choose = h("button", { type: "button", class: "ghost", onclick: () => file.click() }, bg.kind === "image" ? "Change picture\u2026" : "Choose picture\u2026");
+  const dim = h("input", { type: "range", min: 0, max: 85, step: 1, value: Math.round(bg.dim * 100), class: "rng", disabled: bg.kind === "none" });
+  dim.oninput = () => W.setBg({ dim: +dim.value / 100 });
+  const bblur = h("input", { type: "range", min: 0, max: 40, step: 1, value: Math.round(bg.blur || 0), class: "rng", disabled: bg.kind === "none" });
+  bblur.oninput = () => W.setBg({ blur: +bblur.value });
+  return h("div", {}, row,
+    h("div", { class: "bgrow", style: "margin-top:10px" }, color, choose, file),
+    h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Dim background"), h("small", {}, "Darken it so text stays readable"))), dim,
+    h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Blur background"), h("small", {}, "Soften the picture behind your chats"))), bblur);
+}
+
+const dndRow = () => switchRow("Do not disturb", "No popups for new messages. They still arrive and show as unread.", prefs.dnd, (v) => setPref("dnd", v));
+const freakRow = () => {
+  if (!current) return null; // it is a per-chat setting: only offered while a chat is open
+  const jid = current.jid;
+  return switchRow("Freak mode \uD83D\uDE08 for " + display(current), "Texts you send in this chat get a bold, spicy, teasing makeover. Other chats are not affected.", !!prefs.freakChats[jid], (v) => {
+    if (v) prefs.freakChats[jid] = true; else delete prefs.freakChats[jid];
+    setPref("freakChats", prefs.freakChats);
+  });
+};
+const closeRow = () => switchRow("Hide to tray when closing", "Off: the close button quits WaChat completely, so you stop receiving messages.", prefs.closeHides, (v) => setPref("closeHides", v));
+
+function openSettings() {
+  const fx = WaTheme.fx;
+  const cards = h("div", { class: "tcards" }, WaTheme.THEMES.map((t) => {
+    const c = h("button", { type: "button", class: "tcard" + (t.id === WaTheme.current ? " sel" : ""), title: t.name },
+      h("span", { class: "tsw", style: "background:" + t.swatch }), h("span", {}, t.name));
+    c.onclick = () => { WaTheme.set(t.id); openSettings(); };
+    return c;
+  }));
+  const blur = h("input", { type: "range", min: 6, max: 48, step: 1, value: fx.blur, class: "rng", disabled: !fx.glass });
+  const blurVal = h("span", { class: "bv" }, fx.blur + " px");
+  blur.oninput = () => { WaTheme.setFx("blur", +blur.value); blurVal.textContent = blur.value + " px"; };
+  const ref = switchRow("Refraction", "Bends what is behind the glass at its edges. Experimental, uses more GPU.", fx.refract, (v) => WaTheme.setFx("refract", v));
+  const aur = switchRow("Animated background", "Slowly drifting colour glow behind the glass. Pauses when the window is unfocused.", fx.aurora, (v) => WaTheme.setFx("aurora", v));
+  const glass = switchRow("Liquid glass", "Frosted translucent surfaces with a bright rim. Off by default to save GPU.", fx.glass, (v) => { WaTheme.setFx("glass", v); openSettings(); });
+  const rcpt = switchRow("Send read receipts", "When off, people don\u2019t see when you read their messages. Your phone\u2019s own setting is separate.", sendReceipts, (v) => setReceipts(v));
+  const fpsSel = h("select", { class: "isel", onchange: () => WaTheme.setFx("fps", +fpsSel.value) }, [[12, "Battery saver (12 fps)"], [24, "Smooth (24 fps)"], [60, "Full (60 fps)"]].map(([v, t]) => h("option", { value: v, selected: v === fx.fps }, t)));
+  const fpsRow = h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Background frame rate"), h("small", {}, "Lower = much less GPU. The drift is slow, so 12 looks the same")), fpsSel);
+  const glassOpts = h("div", { class: fx.glass ? "gopts" : "gopts off" }, ref, aur, fpsRow, h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Blur strength"), h("small", {}, "Higher looks frostier and costs more")), blurVal), blur);
+  openModal(h("h2", {}, "Settings"),
+    h("div", { class: "ssec" }, "Appearance"), cards,
+    h("div", { class: "ssec" }, "Glass"), glass, glassOpts,
+    h("div", { class: "ssec" }, "Chat background"), backgroundControls(),
+    h("div", { class: "ssec" }, "Window"), closeRow(),
+    h("div", { class: "ssec" }, "Privacy"), rcpt);
+  $("mbox").className = "mbox wide";
+}
+$("setbtn").onclick = openSettings;
+// ---- window controls (custom title bar) ----
+(() => {
+  const w = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (!w) return;
+  $("tb-min").onclick = () => w.minimize();
+  $("tb-max").onclick = () => w.toggleMaximize();
+  $("tb-close").onclick = () => w.close();
+  const RESTORE = '<rect x="3.6" y="1.8" width="6.6" height="6.6" rx="1.4"/><path d="M2 4.2v4.6A1.4 1.4 0 0 0 3.4 10.2H8"/>';
+  const MAX = '<rect x="2" y="2" width="8" height="8" rx="1.6"/>';
+  const sync = async () => {
+    const m = await w.isMaximized();
+    $("tb-maxi").innerHTML = m ? RESTORE : MAX;
+    $("tb-max").title = m ? "Restore" : "Maximize";
+    document.documentElement.toggleAttribute("data-maximized", m);
+  };
+  w.onResized?.(sync);
+  sync();
+})();
+// ---- top bar: back / forward, menu, stories shortcut, your avatar ----
+const nav = { stack: [{ t: "home" }], i: 0, busy: false };
+function navPaint() {
+  $("tb-back").disabled = nav.i <= 0;
+  $("tb-fwd").disabled = nav.i >= nav.stack.length - 1;
+}
+function navNote(e) {
+  if (nav.busy) return;
+  const cur = nav.stack[nav.i];
+  if (cur && cur.t === e.t && cur.jid === e.jid) return;
+  nav.stack = nav.stack.slice(0, nav.i + 1);
+  nav.stack.push(e);
+  if (nav.stack.length > 60) nav.stack.shift();
+  nav.i = nav.stack.length - 1;
+  navPaint();
+}
+function navGo(d) {
+  const e = nav.stack[nav.i + d];
+  if (!e) return;
+  nav.i += d;
+  nav.busy = true;
+  try { if (e.t === "home") goHome(); else openChat(chats.get(e.jid) || chatFor(e.jid)); } finally { nav.busy = false; }
+  navPaint();
+}
+$("tb-back").onclick = () => navGo(-1);
+$("tb-fwd").onclick = () => navGo(1);
+$("tb-stories").onclick = () => setTab(!storyTab);
+$("tb-me").onclick = (e) => { e.stopPropagation(); openMePanel(); };
+function openMePanel() {
+  const old = document.getElementById("mepop");
+  if (old) { old.remove(); return; }
+  const phone = [...selfUsers][0] || "";
+  const av = h("button", { type: "button", class: "mpav", title: "Change profile picture" }, h("span", { class: "av" }), h("span", { class: "mpcam" }, "\uD83D\uDCF7"));
+  const avEl = av.firstChild;
+  paintAvatar(avEl, { jid: "me", name: selfNameStr || "You" });
+  const src = $("tb-me").querySelector("img");
+  if (src) { const i = document.createElement("img"); i.src = src.src; i.alt = ""; avEl.style.background = "none"; avEl.replaceChildren(i); }
+  const hasPhoto = !!src;
+  const pickPhoto = async () => {
+    const sel = await window.__TAURI__.dialog.open({ multiple: false, filters: [{ name: "Pictures", extensions: ["jpg", "jpeg", "png", "webp", "gif"] }] });
+    if (!sel) return;
+    pop.remove();
+    toast("Updating profile picture\u2026");
+    const r = await call({ cmd: "my_photo", path: [].concat(sel)[0] });
+    toast(r.ok ? "Profile picture updated" : "Couldn\u2019t update it: " + r.error);
+  };
+  av.onclick = pickPhoto;
+  const act = (t, fn, cls) => h("button", { type: "button", class: "mpbtn " + (cls || ""), onclick: fn }, t);
+  const pop = h("div", { id: "mepop", class: "mepop" },
+    h("div", { class: "mphead" }, av, h("div", {}, h("b", {}, selfNameStr || "You"),
+      h("small", {}, phone ? "+" + phone : ""),
+      h("small", { class: online ? "on" : "" }, online ? "Online" : "Offline"))),
+    act("Change profile picture", pickPhoto),
+    hasPhoto ? act("Remove profile picture", async () => {
+      pop.remove();
+      const r = await call({ cmd: "my_photo", path: "" });
+      toast(r.ok ? "Profile picture removed" : "Couldn\u2019t remove it: " + r.error);
+    }, "danger") : null,
+    phone ? act("Copy my number", () => { navigator.clipboard?.writeText("+" + phone); pop.remove(); toast("Number copied"); }) : null,
+    h("div", { class: "mpsep" }),
+    dndRow(), freakRow());
+  document.body.appendChild(pop);
+  const off = (ev) => { if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener("pointerdown", off, true); } };
+  setTimeout(() => document.addEventListener("pointerdown", off, true), 0);
+}
+$("tb-me").classList.toggle("dnd", !!prefs.dnd);
+
+const tbmenu = $("tbmenu");
+$("tb-menu").onclick = (e) => { e.stopPropagation(); tbmenu.hidden = !tbmenu.hidden; };
+tbmenu.onclick = (e) => {
+  const a = e.target.dataset?.a;
+  if (!a) return;
+  tbmenu.hidden = true;
+  if (a === "home") goHome(); else if (a === "new") openNewChat(); else if (a === "stories") setTab(true); else if (a === "settings") openSettings();
+};
+document.addEventListener("click", (e) => { if (!tbmenu.hidden && !tbmenu.contains(e.target)) tbmenu.hidden = true; });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") tbmenu.hidden = true; });
+// Mouse back/forward buttons and Alt+arrows navigate too.
+window.addEventListener("mouseup", (e) => { if (e.button === 3) navGo(-1); else if (e.button === 4) navGo(1); });
+document.addEventListener("keydown", (e) => { if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navGo(-1); } else if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); navGo(1); } });
+
+// Your own profile picture in the corner.
+let meJid = "";
+async function paintMe() {
+  const u = [...selfUsers][0];
+  if (!u) return;
+  const jid = u + "@s.whatsapp.net";
+  if (meJid === jid) return;
+  meJid = jid;
+  const el = $("tb-me").firstChild;
+  paintAvatar(el, { jid, name: selfNameStr || "You" });
+  const r = await call({ cmd: "avatar", chat: jid });
+  if (r.ok && r.path) { const img = document.createElement("img"); img.src = convertFileSrc(r.path); img.alt = ""; img.draggable = false; el.style.background = "none"; el.replaceChildren(img); }
+  else if (r.ok) { el.replaceChildren(); el.style.background = ""; paintAvatar(el, { jid, name: selfNameStr || "You" }); } // photo was removed
+}
+setInterval(paintMe, 4000); // cheap: returns at once after the first success
+// ---- collapsible chat list ----
+let sideOpen = true;
+function setSide(open) {
+  sideOpen = open;
+  document.documentElement.setAttribute?.("data-side", open ? "on" : "off");
+  $("tb-side").title = open ? "Hide chat list (Ctrl+B)" : "Show chat list (Ctrl+B)";
+  $("tb-side").classList.toggle("active", !open);
+  try { localStorage.setItem("wachat-side", open ? "on" : "off"); } catch (_) { /* not persisted */ }
+}
+$("tb-side").onclick = () => setSide(!sideOpen);
+document.addEventListener("keydown", (e) => { if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); $("tb-side").click(); } });
+setSide((localStorage.getItem?.("wachat-side") || "on") !== "off");
+paintFreak();

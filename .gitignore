@@ -1,0 +1,44 @@
+# ---- build output ----
+/app/src-tauri/target/
+/app/src-tauri/gen/
+/core/wachat-core.exe
+/core/wachat-core.exe~
+/core/*.exe
+/core/*.test
+*.out
+dist/
+bundle/
+
+# ---- bundled speech model + whisper.cpp binaries (~260 MB; download/copy separately) ----
+/core/whisper/
+
+# ---- runtime data: sessions, chat cache, media (WACHAT_DATA / %APPDATA%\wachat) ----
+*.db
+*.db-shm
+*.db-wal
+/wachat/
+/media/
+/stickers/
+/avatars/
+
+# ---- logs and scratch ----
+*.log
+wachat.log
+tmp/
+scratch/
+scratchpad/
+
+# ---- dependencies / tooling ----
+node_modules/
+.claude/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- secrets ----
+.env
+.env.*
+*.pem
+*.key

@@ -1,0 +1,779 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+func runCommand(ctx context.Context, c command) {
+	reply := func(ok bool, extra map[string]any) {
+		m := map[string]any{"type": "reply", "id": c.ID, "ok": ok}
+		for k, v := range extra {
+			m[k] = v
+		}
+		emit(m)
+	}
+	fail := func(err error) { reply(false, map[string]any{"error": err.Error()}) }
+
+	switch c.Cmd {
+	case "ping":
+		reply(true, nil)
+	case "chats":
+		reply(true, map[string]any{"chats": listChats()})
+	case "messages":
+		limit := c.Limit
+		if limit <= 0 || limit > 500 {
+			limit = 100
+		}
+		msgs := listMessages(c.Chat, limit, c.Before)
+		for i := range msgs {
+			fillMentionNames(ctx, &msgs[i])
+			if msgs[i].Kind == "audio" {
+				msgs[i].Transcript, _ = getTranscript(msgs[i].Chat, msgs[i].ID)
+			}
+		}
+		reply(true, map[string]any{"messages": msgs})
+	case "group_members":
+		jid, err := types.ParseJID(c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		info, err := wa.GetGroupInfo(ctx, jid)
+		if err != nil {
+			fail(err)
+			return
+		}
+		members := []map[string]any{}
+		for _, p := range info.Participants {
+			if isSelf(p.JID) || isSelf(p.PhoneNumber) || isSelf(p.LID) {
+				continue
+			}
+			name := contactName(ctx, p.JID)
+			if name == "" && !p.PhoneNumber.IsEmpty() {
+				name = contactName(ctx, p.PhoneNumber)
+			}
+			members = append(members, map[string]any{"jid": p.JID.ToNonAD().String(), "user": p.JID.User, "phone": p.PhoneNumber.User, "name": name})
+		}
+		reply(true, map[string]any{"members": members})
+	case "avatar":
+		p, err := ensureAvatar(ctx, c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"path": p})
+	case "presence":
+		// Only claim to be online while the window is focused, or WhatsApp stops notifying the phone.
+		p := types.PresenceUnavailable
+		if c.Available {
+			p = types.PresenceAvailable
+		}
+		if err := wa.SendPresence(ctx, p); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "typing":
+		jid, err := types.ParseJID(c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		st := types.ChatPresence(c.State)
+		if st != types.ChatPresenceComposing && st != types.ChatPresencePaused {
+			fail(errors.New("bad typing state"))
+			return
+		}
+		media := types.ChatPresenceMediaText
+		if c.Key == "audio" {
+			media = types.ChatPresenceMediaAudio
+		}
+		if err := wa.SendChatPresence(ctx, jid, st, media); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "delete_msg":
+		if err := deleteMessage(ctx, c.Chat, c.MsgID, c.Value); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "subscribe":
+		if jid, err := types.ParseJID(c.Chat); err == nil {
+			_ = wa.SubscribePresence(ctx, jid)
+		}
+		reply(true, nil)
+	case "receipts":
+		reply(true, map[string]any{"receipts": listReceipts(c.Chat, c.MsgID)})
+	case "group_size":
+		jid, err := types.ParseJID(c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		info, err := wa.GetGroupInfo(ctx, jid)
+		if err != nil {
+			fail(err)
+			return
+		}
+		others := 0 // everyone except us
+		for _, p := range info.Participants {
+			if !isSelf(p.JID) && !isSelf(p.PhoneNumber) && !isSelf(p.LID) {
+				others++
+			}
+		}
+		reply(true, map[string]any{"n": others})
+	case "read":
+		markRead(c.Chat)
+		reply(true, nil)
+		sendReadReceipts(ctx, c.Chat)
+	case "settings":
+		reply(true, map[string]any{"settings": map[string]any{"send_receipts": getSetting("send_receipts", "1") == "1"}})
+	case "set_setting":
+		if c.Key != "send_receipts" { // the UI may only change settings we know about
+			fail(errors.New("unknown setting"))
+			return
+		}
+		v := "0"
+		if c.Value {
+			v = "1"
+		}
+		setSetting(c.Key, v)
+		reply(true, nil)
+	case "send_voice", "send_voice_opus":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		send := sendVoice
+		if c.Cmd == "send_voice_opus" {
+			send = sendVoiceOpus
+		}
+		m, err := send(ctx, jid, c.Data)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "group_info", "group_set", "group_participants", "group_invite", "group_leave", "group_photo":
+		res, err := groupCommand(ctx, c)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if res == nil {
+			res = map[string]any{}
+		}
+		reply(true, res)
+	case "dm_info", "dm_block", "dm_disappearing":
+		res, err := dmCommand(ctx, c)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, res)
+	case "transcribe_status":
+		ok, why := whisperReady()
+		reply(true, map[string]any{"available": ok, "reason": why})
+	case "transcribe":
+		text, err := transcribe(ctx, c.Chat, c.MsgID, c.Data)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"text": text})
+	case "hello": // the UI asks once its listener is up, in case it missed the startup "ready" event
+		paired := wa != nil && wa.Store != nil && wa.Store.ID != nil
+		reply(true, map[string]any{"paired": paired, "self": selfUsers(), "name": selfName()})
+		if png, ok := lastQR.Load().(string); ok && !paired {
+			emit(map[string]any{"type": "qr", "png": png})
+		}
+	case "contacts":
+		reply(true, map[string]any{"contacts": listContacts(ctx)})
+	case "lookup":
+		res, err := lookupPhone(ctx, c.Query)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, res)
+	case "send_image_data":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		m, err := sendPastedImage(ctx, jid, c.Data, c.Text)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "media":
+		p, err := ensureMedia(ctx, c.Chat, c.MsgID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"path": p})
+	case "stories":
+		reply(true, map[string]any{"groups": listStories(ctx)})
+	case "stats":
+		reply(true, homeStats())
+	case "load_older":
+		if err := requestOlder(ctx, c.Chat); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "save_media":
+		if err := saveMedia(ctx, c.Chat, c.MsgID, c.Path); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "send_file", "send_sticker":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		var m msgRow
+		if c.Cmd == "send_file" {
+			m, err = sendFile(withProgress(ctx, c.ID), jid, c.Path, c.Text)
+		} else {
+			m, err = sendSticker(ctx, jid, c.Path)
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "my_photo":
+		// Change (Path) or remove (empty Path) your own profile picture.
+		if wa.Store.ID == nil {
+			fail(errors.New("not logged in"))
+			return
+		}
+		self := wa.Store.ID.ToNonAD()
+		var jpg []byte
+		if c.Path != "" {
+			var perr error
+			if jpg, perr = squareJPEG(c.Path); perr != nil {
+				fail(perr)
+				return
+			}
+		}
+		if _, perr := wa.SetGroupPhoto(ctx, self, jpg); perr != nil {
+			fail(perr)
+			return
+		}
+		staleAvatar(self.String())
+		emit(map[string]any{"type": "avatar_changed", "jid": self.String()})
+		reply(true, nil)
+	case "stickers":
+		list := listStickers()
+		reply(true, map[string]any{"stickers": list})
+		go prewarmStickers(context.Background(), list[:min(len(list), 30)]) // newest first, capped
+	case "add_sticker":
+		dst, err := addSticker(c.Path)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"stickers": listStickers()})
+		go prewarmStickers(context.Background(), []string{dst})
+	case "remove_sticker":
+		if err := removeSticker(c.Path); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"stickers": listStickers()})
+	case "save_sticker":
+		p, err := ensureMedia(ctx, c.Chat, c.MsgID)
+		dst := ""
+		if err == nil {
+			dst, err = addSticker(p)
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"stickers": listStickers()})
+		go prewarmStickers(context.Background(), []string{dst})
+	case "save_file":
+		p, err := ensureMedia(ctx, c.Chat, c.MsgID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		dst, err := saveToDownloads(p, c.Text)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"path": dst})
+	case "send_text":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		mentions := validMentions(c.Mentions)
+		msg, quote := buildText(ctx, jid, c.Text, c.ReplyID, mentions)
+		resp, err := wa.SendMessage(ctx, jid, msg)
+		if err != nil {
+			fail(err)
+			return
+		}
+		self := ""
+		if wa.Store.ID != nil {
+			self = wa.Store.ID.String()
+		}
+		_, _ = saveMessage(msgRow{ID: resp.ID, Chat: c.To, Sender: self, FromMe: true,
+			IsGroup: jid.Server == types.GroupServer, TS: resp.Timestamp.Unix(), Kind: "text", Text: c.Text, Reply: quote, Mentions: mentions})
+		reply(true, map[string]any{"msg_id": resp.ID, "ts": resp.Timestamp.Unix()})
+	default:
+		reply(false, map[string]any{"error": "unknown cmd: " + c.Cmd})
+	}
+}
+
+func emitMessage(m msgRow) {
+	emit(struct {
+		Type string `json:"type"`
+		msgRow
+	}{"message", m})
+}
+
+// contextOf returns the reply context of whichever message type carries it.
+func contextOf(m *waE2E.Message) *waE2E.ContextInfo {
+	switch {
+	case m.GetExtendedTextMessage() != nil:
+		return m.GetExtendedTextMessage().GetContextInfo()
+	case m.GetImageMessage() != nil:
+		return m.GetImageMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		return m.GetVideoMessage().GetContextInfo()
+	case m.GetStickerMessage() != nil:
+		return m.GetStickerMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil:
+		return m.GetAudioMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		return m.GetDocumentMessage().GetContextInfo()
+	}
+	return nil
+}
+
+// replyOf extracts the quoted-message preview from an incoming message, if it is a reply.
+func replyOf(m *waE2E.Message) *replyInfo {
+	ci := contextOf(m)
+	if ci == nil || ci.GetStanzaID() == "" {
+		return nil
+	}
+	r := &replyInfo{ID: ci.GetStanzaID(), Sender: ci.GetParticipant()}
+	if q := ci.GetQuotedMessage(); q != nil {
+		r.Kind, r.Text, _, _, _ = extract(q)
+	}
+	return r
+}
+
+// ownParticipant is how our own JID appears as a quoted author in this chat (LID or phone number).
+func ownParticipant(ctx context.Context, chat types.JID) string {
+	if wa.Store.ID == nil {
+		return ""
+	}
+	if chat.Server == types.GroupServer && !wa.Store.LID.IsEmpty() {
+		if info, err := wa.GetGroupInfo(ctx, chat); err == nil && info.AddressingMode == types.AddressingModeLID {
+			return wa.Store.LID.ToNonAD().String()
+		}
+	}
+	return wa.Store.ID.ToNonAD().String()
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// validMentions keeps only well-formed JIDs, capped so a message cannot tag the whole world.
+func validMentions(in []string) []string {
+	var out []string
+	for _, s := range in {
+		j, err := types.ParseJID(s)
+		if err != nil || len(out) >= 50 {
+			continue
+		}
+		// Only people: phone-number or hidden-ID users with a numeric user part.
+		if (j.Server != types.DefaultUserServer && j.Server != types.HiddenUserServer) || !allDigits(j.User) {
+			continue
+		}
+		out = append(out, j.ToNonAD().String())
+	}
+	return out
+}
+
+// buildText makes a text message, optionally quoting a stored message and/or tagging people.
+func buildText(ctx context.Context, chat types.JID, text, quotedID string, mentions []string) (*waE2E.Message, *replyInfo) {
+	ci := &waE2E.ContextInfo{MentionedJID: mentions}
+	var info *replyInfo
+	if quotedID != "" {
+		if kind, qtext, sender, fromMe, raw, err := getQuoted(chat.String(), quotedID); err == nil {
+			participant := sender
+			if j, err := types.ParseJID(sender); err == nil {
+				participant = j.ToNonAD().String()
+			}
+			if fromMe {
+				participant = ownParticipant(ctx, chat)
+			}
+			quoted := &waE2E.Message{Conversation: proto.String(qtext)}
+			if len(raw) > 0 { // embed the original media message so the recipient sees its thumbnail
+				if dm, err := downloadable(kind, raw); err == nil {
+					switch v := dm.(type) {
+					case *waE2E.ImageMessage:
+						quoted = &waE2E.Message{ImageMessage: v}
+					case *waE2E.VideoMessage:
+						quoted = &waE2E.Message{VideoMessage: v}
+					case *waE2E.StickerMessage:
+						quoted = &waE2E.Message{StickerMessage: v}
+					case *waE2E.AudioMessage:
+						quoted = &waE2E.Message{AudioMessage: v}
+					case *waE2E.DocumentMessage:
+						quoted = &waE2E.Message{DocumentMessage: v}
+					}
+				}
+			}
+			ci.StanzaID, ci.Participant, ci.QuotedMessage = proto.String(quotedID), proto.String(participant), quoted
+			info = &replyInfo{ID: quotedID, Sender: participant, Kind: kind, Text: qtext}
+		}
+	}
+	if info == nil && len(mentions) == 0 {
+		return &waE2E.Message{Conversation: proto.String(text)}, nil // plain text needs no context
+	}
+	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}}, info
+}
+
+// mentionsOf lists the JIDs a message tags.
+func mentionsOf(m *waE2E.Message) []string {
+	if ci := contextOf(m); ci != nil {
+		return ci.GetMentionedJID()
+	}
+	return nil
+}
+
+// fillMentionNames resolves tagged people to saved-contact names for the UI.
+func fillMentionNames(ctx context.Context, m *msgRow) {
+	if len(m.Mentions) == 0 {
+		return
+	}
+	m.MentionNames = map[string]string{}
+	for _, s := range m.Mentions {
+		j, err := types.ParseJID(s)
+		if err != nil || isSelf(j) {
+			continue
+		}
+		if n := contactName(ctx, j); n != "" {
+			m.MentionNames[j.User] = n
+		}
+	}
+}
+
+// extract returns the displayable kind, caption/text and media info. An empty kind means
+// "not a chat message" (reactions, protocol/key-distribution messages and so on) and is dropped.
+func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw []byte) {
+	mk := func(sub proto.Message) []byte { b, _ := proto.Marshal(sub); return b }
+	switch {
+	case m.GetConversation() != "":
+		return "text", m.GetConversation(), nil, nil, nil
+	case m.GetExtendedTextMessage() != nil:
+		return "text", m.GetExtendedTextMessage().GetText(), nil, nil, nil
+	case m.GetStickerMessage() != nil:
+		s := m.GetStickerMessage()
+		return "sticker", "", &mediaMeta{Mime: s.GetMimetype(), W: int(s.GetWidth()), H: int(s.GetHeight()), Anim: s.GetIsAnimated(), Size: s.GetFileLength()}, nil, mk(s)
+	case m.GetImageMessage() != nil:
+		i := m.GetImageMessage()
+		return "image", i.GetCaption(), &mediaMeta{Mime: i.GetMimetype(), W: int(i.GetWidth()), H: int(i.GetHeight()), Size: i.GetFileLength()}, i.GetJPEGThumbnail(), mk(i)
+	case m.GetVideoMessage() != nil:
+		v := m.GetVideoMessage()
+		return "video", v.GetCaption(), &mediaMeta{Mime: v.GetMimetype(), W: int(v.GetWidth()), H: int(v.GetHeight()), Dur: int(v.GetSeconds()), Size: v.GetFileLength()}, v.GetJPEGThumbnail(), mk(v)
+	case m.GetAudioMessage() != nil:
+		a := m.GetAudioMessage()
+		return "audio", "", &mediaMeta{Mime: a.GetMimetype(), Dur: int(a.GetSeconds()), Size: a.GetFileLength()}, nil, mk(a)
+	case m.GetDocumentMessage() != nil:
+		d := m.GetDocumentMessage()
+		return "document", d.GetCaption(), &mediaMeta{Mime: d.GetMimetype(), Name: d.GetFileName(), Size: d.GetFileLength()}, d.GetJPEGThumbnail(), mk(d)
+	}
+	return "", "", nil, nil, nil
+}
+
+// resolveName fills in a chat's display name from group info, saved contacts or the sender's push name.
+func resolveName(ctx context.Context, chat types.JID, pushName string, fromMe bool) {
+	key := chat.String()
+	if chatName(key) != "" {
+		return
+	}
+	name := ""
+	if chat.Server == types.GroupServer {
+		if info, err := wa.GetGroupInfo(ctx, chat); err == nil {
+			name = info.Name
+		}
+	} else {
+		name = contactName(ctx, chat)
+		if name == "" && !fromMe {
+			name = pushName
+		}
+	}
+	if setChatName(key, name, false) {
+		emit(map[string]any{"type": "chat_name", "jid": key, "name": name})
+	}
+}
+
+func contactName(ctx context.Context, jid types.JID) string {
+	try := func(j types.JID) string {
+		ci, err := wa.Store.Contacts.GetContact(ctx, j)
+		if err != nil || !ci.Found {
+			return ""
+		}
+		for _, n := range []string{ci.FullName, ci.FirstName, ci.BusinessName, ci.PushName} {
+			if n != "" {
+				return n
+			}
+		}
+		return ""
+	}
+	if n := try(jid); n != "" {
+		return n
+	}
+	if jid.Server == types.HiddenUserServer {
+		if pn, err := wa.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
+			return try(pn)
+		}
+	}
+	return ""
+}
+
+// syncGroupNames refreshes names of all joined groups once we are online.
+func syncGroupNames(ctx context.Context) {
+	groups, err := wa.GetJoinedGroups(ctx)
+	if err != nil {
+		return
+	}
+	for _, g := range groups {
+		if setChatName(g.JID.String(), g.Name, true) {
+			emit(map[string]any{"type": "chat_name", "jid": g.JID.String(), "name": g.Name})
+		}
+	}
+}
+
+func handleEvent(ctx context.Context, evt any) {
+	switch v := evt.(type) {
+	case *events.Connected:
+		emit(map[string]any{"type": "connected", "name": selfName()})
+		go syncGroupNames(ctx)
+		go func() { // the phone-number <-> @lid map can fill in after startup
+			if gone := mergeTwinChats(ctx); len(gone) > 0 {
+				emit(map[string]any{"type": "chats_merged", "gone": gone})
+			}
+		}()
+	case *events.Disconnected:
+		emit(map[string]any{"type": "disconnected"})
+	case *events.PairSuccess:
+		emit(map[string]any{"type": "paired", "jid": v.ID.String(), "self": selfUsers(), "name": selfName()})
+	case *events.LoggedOut:
+		emit(map[string]any{"type": "logged_out"})
+	case *events.Contact:
+		if name := v.Action.GetFullName(); name != "" && setChatName(v.JID.String(), name, true) {
+			emit(map[string]any{"type": "chat_name", "jid": v.JID.String(), "name": name})
+		}
+	case *events.PushName:
+		if setChatName(v.JID.String(), v.NewPushName, false) {
+			emit(map[string]any{"type": "chat_name", "jid": v.JID.String(), "name": v.NewPushName})
+		}
+	case *events.HistorySync:
+		handleHistory(v)
+	case *events.Receipt:
+		handleReceipt(v)
+	case *events.Picture:
+		handlePicture(v)
+	case *events.ChatPresence:
+		if ev, ok := typingEvent(v); ok {
+			emit(ev)
+		}
+	case *events.Message:
+		if handleRevoke(v.Message, v.Info.Chat) {
+			return
+		}
+		if v.Info.Chat == types.StatusBroadcastJID {
+			handleStory(ctx, v)
+			return
+		}
+		m, ok := rowFromEvent(v)
+		if !ok {
+			return
+		}
+		isNew, err := saveMessage(m)
+		if err != nil || !isNew {
+			return
+		}
+		resolveName(ctx, v.Info.Chat, v.Info.PushName, v.Info.IsFromMe)
+		fillMentionNames(ctx, &m)
+		emitMessage(m)
+	}
+}
+
+// selfUsers lists the user parts that identify us (phone number and LID) so the UI can label our own quotes.
+func selfUsers() []string {
+	var out []string
+	if wa == nil || wa.Store == nil {
+		return out
+	}
+	if wa.Store.ID != nil {
+		out = append(out, wa.Store.ID.User)
+	}
+	if !wa.Store.LID.IsEmpty() {
+		out = append(out, wa.Store.LID.User)
+	}
+	return out
+}
+
+func isSelf(j types.JID) bool {
+	if j.IsEmpty() {
+		return false
+	}
+	for _, u := range selfUsers() {
+		if j.User == u {
+			return true
+		}
+	}
+	return false
+}
+
+// handleReceipt records delivered/read receipts for messages we sent and tells the UI the new totals.
+func handleReceipt(v *events.Receipt) {
+	var typ string
+	switch v.Type {
+	case types.ReceiptTypeDelivered:
+		typ = "delivered"
+	case types.ReceiptTypeRead, types.ReceiptTypePlayed:
+		typ = "read"
+	default:
+		return // read-self, retry, etc.
+	}
+	if v.IsFromMe || isSelf(v.Sender) { // our own other devices
+		return
+	}
+	chat := v.Chat.String()
+	user := v.Sender.ToNonAD().String()
+	if !v.IsGroup {
+		user = v.Chat.ToNonAD().String()
+	}
+	updates := []map[string]any{}
+	for _, id := range v.MessageIDs {
+		saveReceipt(chat, id, user, typ, v.Timestamp.Unix())
+		d, r := receiptCounts(chat, id)
+		updates = append(updates, map[string]any{"id": id, "dlv": d, "rd": r})
+	}
+	emit(map[string]any{"type": "receipt", "chat": chat, "updates": updates})
+}
+
+// typingEvent turns a chat-state update into a UI event. Our own other devices are ignored.
+// In a DM the "user" is the chat itself, which avoids phone-number/LID mismatches.
+func typingEvent(v *events.ChatPresence) (map[string]any, bool) {
+	if v.IsFromMe || isSelf(v.Sender) {
+		return nil, false
+	}
+	state := "paused"
+	if v.State == types.ChatPresenceComposing {
+		state = "composing"
+	}
+	user := v.Chat.ToNonAD().String()
+	if v.IsGroup {
+		user = v.Sender.ToNonAD().String()
+	}
+	media := ""
+	if v.Media == types.ChatPresenceMediaAudio {
+		media = "audio"
+	}
+	return map[string]any{"type": "typing", "chat": v.Chat.String(), "user": user, "state": state, "media": media}, true
+}
+
+// sendReadReceipts tells WhatsApp which of this chat's incoming messages the user has now seen.
+// Messages are only marked handled after the receipt went out, so an offline moment is retried on
+// the next call. With the setting off they are marked handled without sending, so switching it back
+// on never reveals what was read while it was off.
+func sendReadReceipts(ctx context.Context, chat string) {
+	batches := unseenBatches(chat)
+	if len(batches) == 0 {
+		return
+	}
+	if getSetting("send_receipts", "1") != "1" {
+		for _, b := range batches {
+			markSeen(chat, b.IDs)
+		}
+		return
+	}
+	chatJID, err := types.ParseJID(chat)
+	if err != nil || wa == nil {
+		return
+	}
+	for _, b := range batches {
+		sender := chatJID // DMs: the contact is the chat
+		if chatJID.Server == types.GroupServer {
+			if sender, err = types.ParseJID(b.Sender); err != nil {
+				continue
+			}
+			sender = sender.ToNonAD()
+		}
+		ids := make([]types.MessageID, len(b.IDs))
+		copy(ids, b.IDs)
+		if err := wa.MarkRead(ctx, ids, time.Unix(b.TS, 0), chatJID, sender); err != nil {
+			fmt.Fprintln(os.Stderr, "mark read:", err)
+			continue
+		}
+		markSeen(chat, b.IDs)
+	}
+}
+
+// selfName is the profile name set on the phone, as WhatsApp reports it ("" until known).
+func selfName() string {
+	if wa == nil || wa.Store == nil {
+		return ""
+	}
+	return wa.Store.PushName
+}
+
+// rowFromEvent turns a decoded WhatsApp message into the row we cache. ok=false for kinds we do not show.
+func rowFromEvent(v *events.Message) (msgRow, bool) {
+	kind, text, meta, thumb, raw := extract(v.Message)
+	if kind == "" {
+		return msgRow{}, false
+	}
+	m := msgRow{
+		ID: v.Info.ID, Chat: canonJID(context.Background(), v.Info.Chat).String(), Sender: v.Info.Sender.String(),
+		PushName: v.Info.PushName, FromMe: v.Info.IsFromMe, IsGroup: v.Info.IsGroup,
+		TS: v.Info.Timestamp.Unix(), Kind: kind, Text: text, Media: meta, thumb: thumb, raw: raw, Reply: replyOf(v.Message), Mentions: mentionsOf(v.Message),
+	}
+	if !v.Info.IsGroup {
+		if ci := contextOf(v.Message); ci != nil {
+			noteEphemeral(v.Info.Chat.String(), ci.GetExpiration())
+		}
+	}
+	return m, true
+}

@@ -1,0 +1,416 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+)
+
+// Local cache so the UI can render chats and history from disk before the network is up.
+
+var db *sql.DB
+
+func openDB(path string) error {
+	var err error
+	db, err = sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`
+CREATE TABLE IF NOT EXISTS chats(
+  jid TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', last_text TEXT NOT NULL DEFAULT '',
+  last_ts INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS messages(
+  id TEXT NOT NULL, chat TEXT NOT NULL, sender TEXT NOT NULL, push_name TEXT NOT NULL DEFAULT '',
+  from_me INTEGER NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(chat, id));
+CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat, ts);
+CREATE TABLE IF NOT EXISTS receipts(
+  chat TEXT NOT NULL, msg_id TEXT NOT NULL, user TEXT NOT NULL, type TEXT NOT NULL, ts INTEGER NOT NULL,
+  PRIMARY KEY(chat, msg_id, user));
+CREATE TABLE IF NOT EXISTS avatars(
+  jid TEXT PRIMARY KEY, pic_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS transcripts(chat TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(chat,id));
+CREATE TABLE IF NOT EXISTS uploads(key TEXT PRIMARY KEY, resp TEXT NOT NULL, ts INTEGER NOT NULL);`)
+	if err != nil {
+		return err
+	}
+	_, _ = db.Exec(`DELETE FROM uploads WHERE key NOT LIKE 'v2|%'`) // v1 entries lacked the media key
+	// Columns added after v0; ignore "duplicate column" on already-migrated databases.
+	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1"} {
+		if _, e := db.Exec("ALTER TABLE messages ADD COLUMN " + col); e != nil && !strings.Contains(e.Error(), "duplicate column") {
+			return e
+		}
+	}
+	return nil
+}
+
+// replyInfo describes the message a reply quotes. Sender is the quoted author's JID.
+type replyInfo struct {
+	ID     string `json:"id"`
+	Sender string `json:"sender"`
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+}
+
+// mediaMeta is what the UI needs to lay out and label a media message.
+type mediaMeta struct {
+	Mime string `json:"mime,omitempty"`
+	Name string `json:"name,omitempty"`
+	W    int    `json:"w,omitempty"`
+	H    int    `json:"h,omitempty"`
+	Anim bool   `json:"anim,omitempty"`
+	Dur  int    `json:"dur,omitempty"`
+	Size uint64 `json:"size,omitempty"`
+}
+
+type msgRow struct {
+	ID       string `json:"id"`
+	Chat     string `json:"chat"`
+	Sender   string `json:"sender"`
+	PushName string `json:"push_name"`
+	FromMe   bool   `json:"from_me"`
+	IsGroup  bool   `json:"is_group"`
+	TS       int64  `json:"ts"`
+	Kind     string `json:"kind"`
+	Text     string `json:"text"`
+
+	Media        *mediaMeta        `json:"media,omitempty"`
+	ThumbURI     string            `json:"thumb,omitempty"`
+	Reply        *replyInfo        `json:"reply,omitempty"`
+	Mentions     []string          `json:"mentions,omitempty"`      // JIDs tagged with @
+	MentionNames map[string]string `json:"mention_names,omitempty"` // user part -> display name, filled when sent to the UI
+	Delivered    int               `json:"dlv,omitempty"`           // people the message reached (includes those who read it)
+	Read         int               `json:"rd,omitempty"`            // people who read it
+	Transcript   string            `json:"tr,omitempty"`            // speech-to-text of a voice message, if one was made
+	thumb        []byte            // inline JPEG preview, sent to the UI as a data URI
+	raw          []byte            // marshaled WhatsApp media message, needed to download later
+}
+
+func preview(m msgRow) string {
+	if m.Text != "" {
+		return m.Text
+	}
+	switch m.Kind {
+	case "sticker":
+		return "[sticker]"
+	case "image":
+		return "[image]"
+	case "video":
+		return "[video]"
+	case "audio":
+		return "[voice message]"
+	case "document":
+		return "[file]"
+	}
+	return ""
+}
+
+// saveMessage stores m and updates its chat. It reports whether the message was new.
+// saveMessage stores a message that just arrived (counts as unread, needs a read receipt when viewed).
+func saveMessage(m msgRow) (bool, error) { return saveMessageAs(m, true) }
+
+// saveMessageAs with live=false stores history fetched from the phone: never unread, never receipted.
+func saveMessageAs(m msgRow, live bool) (bool, error) {
+	var meta any
+	if m.Media != nil {
+		b, _ := json.Marshal(m.Media)
+		meta = string(b)
+	}
+	var reply any
+	if m.Reply != nil {
+		b, _ := json.Marshal(m.Reply)
+		reply = string(b)
+	}
+	seen := 1 // our own messages need no read receipt; incoming ones get one when the user views them
+	if !m.FromMe && live {
+		seen = 0
+	}
+	var mentions any
+	if len(m.Mentions) > 0 {
+		b, _ := json.Marshal(m.Mentions)
+		mentions = string(b)
+	}
+	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if m.Chat == statusChat {
+		return true, nil // stories are not a conversation: no chat-list entry, no unread count
+	}
+	unread := 1
+	if m.FromMe || !live {
+		unread = 0
+	}
+	_, err = db.Exec(`INSERT INTO chats(jid,last_text,last_ts,unread) VALUES(?,?,?,?)
+ON CONFLICT(jid) DO UPDATE SET
+  last_text = CASE WHEN excluded.last_ts >= last_ts THEN excluded.last_text ELSE last_text END,
+  last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread`,
+		m.Chat, preview(m), m.TS, unread)
+	return true, err
+}
+
+// setChatName stores a name; force=false only fills an empty name.
+func setChatName(jid, name string, force bool) bool {
+	if name == "" {
+		return false
+	}
+	q := `INSERT INTO chats(jid,name) VALUES(?,?) ON CONFLICT(jid) DO UPDATE SET name=excluded.name`
+	if !force {
+		q += ` WHERE name = ''`
+	}
+	res, err := db.Exec(q, jid, name)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
+func chatName(jid string) string {
+	var n string
+	_ = db.QueryRow(`SELECT name FROM chats WHERE jid=?`, jid).Scan(&n)
+	return n
+}
+
+func markRead(jid string) {
+	_, _ = db.Exec(`UPDATE chats SET unread=0 WHERE jid=?`, jid)
+}
+
+func listChats() []map[string]any {
+	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread FROM chats WHERE last_ts>0 ORDER BY last_ts DESC LIMIT 500`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var jid, name, last string
+		var ts, unread int64
+		if rows.Scan(&jid, &name, &last, &ts, &unread) == nil {
+			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread})
+		}
+	}
+	return out
+}
+
+// listMessages returns up to limit messages older than before (0 = newest), oldest first.
+func listMessages(chat string, limit int, before int64) []msgRow {
+	if before == 0 {
+		before = 1 << 62
+	}
+	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,
+  (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id),
+  (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id AND r.type='read')
+FROM messages
+WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []msgRow{}
+	for rows.Next() {
+		var m msgRow
+		var meta, reply, mentions sql.NullString
+		var thumb []byte
+		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Delivered, &m.Read) == nil {
+			if mentions.Valid {
+				_ = json.Unmarshal([]byte(mentions.String), &m.Mentions)
+			}
+			if reply.Valid {
+				m.Reply = &replyInfo{}
+				_ = json.Unmarshal([]byte(reply.String), m.Reply)
+			}
+			m.IsGroup = strings.HasSuffix(m.Chat, "@g.us")
+			if meta.Valid {
+				m.Media = &mediaMeta{}
+				_ = json.Unmarshal([]byte(meta.String), m.Media)
+			}
+			if len(thumb) > 0 {
+				m.ThumbURI = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(thumb)
+			}
+			out = append(out, m)
+		}
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+// getMedia returns what is needed to download a stored media message.
+func getMedia(chat, id string) (kind string, meta mediaMeta, raw []byte, err error) {
+	var ms sql.NullString
+	err = db.QueryRow(`SELECT kind,meta,raw FROM messages WHERE chat=? AND id=?`, chat, id).Scan(&kind, &ms, &raw)
+	if ms.Valid {
+		_ = json.Unmarshal([]byte(ms.String), &meta)
+	}
+	return
+}
+
+// Uploaded media stays on WhatsApp servers for a while; reuse it instead of uploading the same bytes again.
+// whatsmeow.UploadResponse tags its key and hashes `json:"-"`, so it cannot be cached directly.
+const uploadTTL = 7 * 24 * 3600
+
+type cachedUpload struct {
+	URL           string
+	DirectPath    string
+	Handle        string
+	ObjectID      string
+	MediaKey      []byte
+	FileEncSHA256 []byte
+	FileSHA256    []byte
+	FileLength    uint64
+}
+
+func getUpload(key string) (whatsmeow.UploadResponse, bool) {
+	var resp string
+	var ts int64
+	var c cachedUpload
+	if db.QueryRow(`SELECT resp,ts FROM uploads WHERE key=?`, key).Scan(&resp, &ts) != nil ||
+		time.Now().Unix()-ts > uploadTTL || json.Unmarshal([]byte(resp), &c) != nil ||
+		len(c.MediaKey) == 0 || len(c.FileEncSHA256) == 0 || len(c.FileSHA256) == 0 {
+		return whatsmeow.UploadResponse{}, false
+	}
+	return whatsmeow.UploadResponse{URL: c.URL, DirectPath: c.DirectPath, Handle: c.Handle, ObjectID: c.ObjectID,
+		MediaKey: c.MediaKey, FileEncSHA256: c.FileEncSHA256, FileSHA256: c.FileSHA256, FileLength: c.FileLength}, true
+}
+
+func putUpload(key string, up whatsmeow.UploadResponse) {
+	b, err := json.Marshal(cachedUpload{up.URL, up.DirectPath, up.Handle, up.ObjectID, up.MediaKey, up.FileEncSHA256, up.FileSHA256, up.FileLength})
+	if err == nil {
+		_, _ = db.Exec(`INSERT OR REPLACE INTO uploads(key,resp,ts) VALUES(?,?,?)`, key, string(b), time.Now().Unix())
+	}
+}
+
+// getQuoted loads a stored message so a reply can embed it.
+func getQuoted(chat, id string) (kind, text, sender string, fromMe bool, raw []byte, err error) {
+	err = db.QueryRow(`SELECT kind,text,sender,from_me,raw FROM messages WHERE chat=? AND id=?`, chat, id).Scan(&kind, &text, &sender, &fromMe, &raw)
+	return
+}
+
+// saveReceipt records that user got (typ "delivered") or read (typ "read") a message. A read is never downgraded.
+func saveReceipt(chat, id, user, typ string, ts int64) {
+	_, _ = db.Exec(`INSERT INTO receipts(chat,msg_id,user,type,ts) VALUES(?,?,?,?,?)
+ON CONFLICT(chat,msg_id,user) DO UPDATE SET
+  type = CASE WHEN excluded.type='read' THEN 'read' ELSE type END,
+  ts   = CASE WHEN excluded.type='read' THEN excluded.ts ELSE ts END`, chat, id, user, typ, ts)
+}
+
+func receiptCounts(chat, id string) (delivered, read int) {
+	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(type='read'),0) FROM receipts WHERE chat=? AND msg_id=?`, chat, id).Scan(&delivered, &read)
+	return
+}
+
+func listReceipts(chat, id string) []map[string]any {
+	rows, err := db.Query(`SELECT user,type,ts FROM receipts WHERE chat=? AND msg_id=? ORDER BY ts`, chat, id)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var user, typ string
+		var ts int64
+		if rows.Scan(&user, &typ, &ts) == nil {
+			out = append(out, map[string]any{"user": user, "type": typ, "ts": ts})
+		}
+	}
+	return out
+}
+
+func getAvatar(jid string) (picID, status string, ts int64, found bool) {
+	err := db.QueryRow(`SELECT pic_id,status,ts FROM avatars WHERE jid=?`, jid).Scan(&picID, &status, &ts)
+	return picID, status, ts, err == nil
+}
+
+func putAvatar(jid, picID, status string, ts int64) {
+	_, _ = db.Exec(`INSERT OR REPLACE INTO avatars(jid,pic_id,status,ts) VALUES(?,?,?,?)`, jid, picID, status, ts)
+}
+
+// staleAvatar forces the next request to recheck with WhatsApp.
+func staleAvatar(jid string) {
+	_, _ = db.Exec(`UPDATE avatars SET ts=0 WHERE jid=?`, jid)
+}
+
+// receiptBatch is a set of incoming messages from one sender that still need a read receipt.
+// WhatsApp wants receipts per sender (the participant, in groups).
+type receiptBatch struct {
+	Sender string
+	IDs    []string
+	TS     int64 // timestamp of the newest message in the batch
+}
+
+func unseenBatches(chat string) []receiptBatch {
+	rows, err := db.Query(`SELECT id,sender,ts FROM messages WHERE chat=? AND from_me=0 AND seen=0 ORDER BY ts`, chat)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	idx := map[string]int{}
+	var out []receiptBatch
+	for rows.Next() {
+		var id, sender string
+		var ts int64
+		if rows.Scan(&id, &sender, &ts) != nil {
+			continue
+		}
+		i, ok := idx[sender]
+		if !ok {
+			i = len(out)
+			idx[sender] = i
+			out = append(out, receiptBatch{Sender: sender})
+		}
+		out[i].IDs = append(out[i].IDs, id)
+		if ts > out[i].TS {
+			out[i].TS = ts
+		}
+	}
+	return out
+}
+
+// markSeen records that receipts were handled (sent, or deliberately not sent) for these messages.
+func markSeen(chat string, ids []string) {
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		_, _ = tx.Exec(`UPDATE messages SET seen=1 WHERE chat=? AND id=?`, chat, id)
+	}
+	_ = tx.Commit()
+}
+
+func getSetting(key, def string) string {
+	var v string
+	if db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v) != nil {
+		return def
+	}
+	return v
+}
+
+func setSetting(key, value string) {
+	_, _ = db.Exec(`INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)`, key, value)
+}
+
+func getTranscript(chat, id string) (string, bool) {
+	var t string
+	if err := db.QueryRow(`SELECT text FROM transcripts WHERE chat=? AND id=?`, chat, id).Scan(&t); err != nil {
+		return "", false
+	}
+	return t, true
+}
+
+func putTranscript(chat, id, text string) {
+	_, _ = db.Exec(`INSERT OR REPLACE INTO transcripts(chat,id,text) VALUES(?,?,?)`, chat, id, text)
+}

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WaChat</title>
+<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="titlebar" data-tauri-drag-region>
+  <div class="tb-left" data-tauri-drag-region>
+    <button type="button" id="tb-side" class="tb-ic" title="Hide chat list (Ctrl+B)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M9.5 4.5v15"/></svg></button>
+    <button type="button" id="tb-menu" class="tb-ic" title="Menu"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/></svg></button>
+    <button type="button" id="tb-back" class="tb-ic flat" title="Back" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button type="button" id="tb-fwd" class="tb-ic flat" title="Forward" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button type="button" id="newbtn" class="tb-ic round" title="New chat"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  </div>
+  <div class="tb-mid" data-tauri-drag-region>
+    <button type="button" id="homebtn" class="tb-ic round" title="Home"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 3.8l8.5 7.2"/><path d="M5.5 9.8V20h4.5v-5.5h4V20h4.5V9.8"/></svg></button>
+    <label class="tb-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input id="search" placeholder="Search chats" autocomplete="off" title="Ctrl+K"></label>
+  </div>
+  <div class="tb-right" data-tauri-drag-region>
+    <button type="button" id="tb-stories" class="tb-ic flat" title="Stories"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3.2 2.2"/><circle cx="12" cy="12" r="4.2"/></svg><span id="tb-sbadge" class="tbadge" hidden></span></button>
+    <button type="button" id="setbtn" class="tb-ic flat" title="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button type="button" id="tb-me" class="tb-me" title="You"><span class="av"></span></button>
+    <div class="tb-btns">
+      <button type="button" id="tb-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 6h8"/></svg></button>
+      <button type="button" id="tb-max" title="Maximize" aria-label="Maximize"><svg id="tb-maxi" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="2" y="2" width="8" height="8" rx="1.6"/></svg></button>
+      <button type="button" id="tb-close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+    </div>
+  </div>
+  <div id="tbmenu" class="tbmenu" hidden>
+    <button type="button" data-a="home">Home</button><button type="button" data-a="new">New chat</button><button type="button" data-a="stories">Stories</button><button type="button" data-a="settings">Settings</button>
+  </div>
+</div>
+<div id="stories" class="spanel" hidden>
+  <div class="shd"><div><b>Stories</b><small>From your contacts, last 24 hours</small></div><button type="button" id="sclose" title="Close" aria-label="Close"></button></div>
+  <div id="slist"></div>
+</div>
+<div id="pair" class="pair">
+  <h1>Link WaChat</h1>
+  <p>WhatsApp &rsaquo; Settings &rsaquo; Linked devices &rsaquo; Link a device</p>
+  <img id="qr" alt="QR code" width="264" height="264">
+  <p id="status">Starting…</p>
+</div>
+<div id="app" class="app" hidden>
+  <aside>
+    <div id="chats"></div>
+  </aside>
+  <main id="main" class="nochat">
+    <div id="welcome" class="welcome">
+      <div class="hhead"><div class="wmark">&#128172;</div><div><h1 id="whello">Welcome back</h1><p id="hdate"></p></div><span id="hconn" class="pill off">Connecting&hellip;</span></div>
+      <div class="hstats">
+        <div class="hcard"><b id="hs-unread">0</b><span>Unread</span></div>
+        <div class="hcard"><b id="hs-chats">0</b><span>Chats</span></div>
+        <div class="hcard"><b id="hs-today">0</b><span>Messages today</span></div>
+        <div class="hcard"><b id="hs-media">&ndash;</b><span>Media on disk</span></div>
+      </div>
+      <div class="hcols">
+        <section class="hpanel"><h3 id="hrecent-t">Recent chats</h3><div id="hrecent"></div></section>
+        <section class="hpanel"><h3>Tips</h3><ul class="htips">
+          <li><kbd>Ctrl</kbd><kbd>K</kbd> jump to search</li>
+          <li><b>Right-click</b> a message to reply, save or delete</li>
+          <li>Tap the <b>sparkle</b> by the mic to pick a voice effect first</li>
+          <li><b>Paste</b> or drag a picture into a chat to send it</li>
+          <li>Scroll to the top of a chat to <b>load older messages</b> from your phone</li>
+          <li>Settings has <b>themes</b>, glass and a custom background</li>
+        </ul></section>
+      </div>
+    </div>
+    <header class="hdr"><span id="hav" class="av" hidden></span><div class="ht"><div id="title">Select a chat</div></div><button type="button" id="ginfo" class="icon" title="Group settings" hidden>&#9881;</button></header>
+    <button id="older" type="button" hidden></button>
+    <div id="msgs"></div>
+    <div id="toast" class="toast" hidden></div>
+    <div id="mentions" class="mentions" hidden></div>
+    <div id="replybar" class="replybar" hidden>
+      <div class="rq"><b id="rname"></b><span id="rtext"></span></div>
+      <button type="button" id="rclose" class="icon" title="Cancel reply">&#10005;</button>
+    </div>
+    <div id="pastebar" class="replybar" hidden>
+      <img id="pimg" class="pimg" alt="">
+      <div class="rq"><b>Send image</b><span id="pinfo">Add a caption and press Enter</span></div>
+      <button type="button" id="pclose" class="icon" title="Discard image">&#10005;</button>
+    </div>
+    <div id="recbar" class="replybar recbar" hidden>
+      <div class="rbrow"><span class="recdot" id="recdot"></span><b id="rectime">0:00</b><span class="rq" id="rectext">Recording&hellip;</span>
+        <button type="button" id="recpv" class="icon" title="Preview" hidden>&#9654;</button>
+        <button type="button" id="recstop" class="icon" title="Stop and review">&#9209;</button>
+        <button type="button" id="recsend" title="Send voice message" hidden>Send</button>
+        <button type="button" id="recx" class="icon" title="Cancel">&#10005;</button></div>
+      <div id="fxrow" class="fxrow" role="group" aria-label="Voice effect"></div>
+    </div>
+    <div id="stickers" class="stickers" hidden>
+      <div id="sgrid" class="sgrid"></div>
+      <button type="button" id="sadd" title="Add WebP stickers">+ Add</button>
+    </div>
+    <div id="fxpop" class="fxpop" hidden></div>
+    <form id="composer" autocomplete="off">
+      <button type="button" id="attach" class="icon" title="Send a file" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.9 1.9 0 0 1-2.6-2.6l8.2-8.2"/></svg></button>
+      <div class="inwrap"><textarea id="input" rows="1" placeholder="Type a message" disabled></textarea><div id="typingbar" class="typingbar" hidden><span id="tav"></span><span class="dots"><i></i><i></i><i></i></span><span id="ttext"></span></div></div>
+      <button type="button" id="sbtn" class="icon" title="Stickers" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 12.5V8A4.5 4.5 0 0 0 16 3.5H8A4.5 4.5 0 0 0 3.5 8v8A4.5 4.5 0 0 0 8 20.5h4.5"/><path d="M20.5 12.5h-3a4 4 0 0 0-4 4v4"/><path d="M9 9.8v.4M15 9.8v.4"/><path d="M9 13.6c.8.7 1.8 1 3 1"/></svg></button>
+      <button type="button" id="fxbtn" class="icon" title="Voice effect: Original"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></button>
+      <button type="button" id="mic" class="icon" title="Record a voice message" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button>Send</button>
+    </form>
+  </main>
+</div>
+<div id="modal" class="modal" hidden><div class="mbox" id="mbox"></div></div>
+<div id="rcpt" class="rcpt" hidden></div>
+<div id="drop" class="drop" hidden>Drop files to send</div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <!-- Lens used by backdrop-filter when "Refraction" is on: the map bends what is behind a glass edge like a thick pane. -->
+  <filter id="lens" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feImage preserveAspectRatio="none" result="map" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><defs><linearGradient id='r' x1='0' x2='1' y1='0' y2='0'><stop offset='0' stop-color='%23f00'/><stop offset='1' stop-color='%23000'/></linearGradient><linearGradient id='g' x1='0' x2='0' y1='0' y2='1'><stop offset='0' stop-color='%230f0'/><stop offset='1' stop-color='%23000'/></linearGradient><filter id='b'><feGaussianBlur stdDeviation='14'/></filter></defs><rect width='256' height='256' fill='%23000'/><rect width='256' height='256' fill='url(%23r)'/><rect width='256' height='256' fill='url(%23g)' style='mix-blend-mode:screen'/><rect x='44' y='44' width='168' height='168' rx='40' fill='rgb(128,128,0)' filter='url(%23b)'/></svg>"/>
+    <feDisplacementMap in="SourceGraphic" in2="map" scale="34" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+<script src="voicefx.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
