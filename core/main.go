@@ -133,7 +133,7 @@ func main() {
 			emit(map[string]any{"type": "error", "error": "bad command: " + err.Error()})
 			continue
 		}
-		go runCommand(ctx, c)
+		dispatch(ctx, c)
 	}
 	client.Disconnect()
 }

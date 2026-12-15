@@ -103,6 +103,28 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, nil)
+	case "archive_chat":
+		archiveChat(c.Chat, c.Value)
+		reply(true, nil)
+	case "delete_chat":
+		if c.Chat == "" || c.Chat == statusChat {
+			fail(errors.New("bad chat"))
+			return
+		}
+		deleteChatLocal(c.Chat)
+		reply(true, nil)
+	case "edit_msg":
+		if err := editMessage(ctx, c.Chat, c.MsgID, c.Text); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "reject_call":
+		if err := rejectCall(ctx, c.To, c.MsgID); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
 	case "delete_msg":
 		if err := deleteMessage(ctx, c.Chat, c.MsgID, c.Value); err != nil {
 			fail(err)
@@ -359,7 +381,7 @@ func runCommand(ctx context.Context, c command) {
 		}
 		mentions := validMentions(c.Mentions)
 		msg, quote := buildText(ctx, jid, c.Text, c.ReplyID, mentions)
-		resp, err := wa.SendMessage(ctx, jid, msg)
+		resp, err := sendMsg(ctx, jid, msg)
 		if err != nil {
 			fail(err)
 			return
@@ -647,6 +669,9 @@ func handleEvent(ctx context.Context, evt any) {
 		if handleRevoke(v.Message, v.Info.Chat) {
 			return
 		}
+		if handleEdit(v.Message, canonJID(ctx, v.Info.Chat), v.Info.IsFromMe) {
+			return
+		}
 		if v.Info.Chat == types.StatusBroadcastJID {
 			handleStory(ctx, v)
 			return
@@ -659,11 +684,15 @@ func handleEvent(ctx context.Context, evt any) {
 		if err != nil || !isNew {
 			return
 		}
-		resolveName(ctx, v.Info.Chat, v.Info.PushName, v.Info.IsFromMe)
 		fillMentionNames(ctx, &m)
 		emitMessage(m)
+		// Looking up a name can take a network round trip. Do it after the message went out, so a slow lookup
+		// never holds back the messages behind it.
+		go resolveName(ctx, v.Info.Chat, v.Info.PushName, v.Info.IsFromMe)
 	case *events.UndecryptableMessage:
 		handleUnavailable(ctx, v)
+	default:
+		handleCall(ctx, evt)
 	}
 }
 

@@ -21,6 +21,11 @@ function call(o) {
 const show = (app) => { $("pair").hidden = app; $("app").hidden = !app; };
 const display = (c) => c.name || c.jid.split("@")[0];
 
+let clockSkew = 0;       // seconds the WhatsApp servers are ahead of this computer (0 when the clock is right)
+let editing = null;      // our own message being edited
+let showArchived = false; // the chat list is showing the archive
+const nowTs = () => Math.floor(Date.now() / 1000 + clockSkew);
+
 let toastTimer;
 function toast(text) {
   const t = $("toast");
@@ -158,6 +163,7 @@ function addReplyBtn(d, m) {
   const btns = [mk("a-reply", "Reply", "\u21A9", () => setReply(m))];
   if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "\u2B07", () => saveMedia(m)));
   if (m.kind === "image" || (m.kind === "video" && m.media?.gif)) btns.push(mk("a-stk", "Save as sticker", "\u2726", () => makeSticker(m)));
+  if (canEdit(m)) btns.push(mk("a-edit", "Edit", "\u270E", () => startEdit(m)));
   btns.push(mk("a-del", "Delete", "\u{1F5D1}", () => askDelete(m)));
   box.append(...btns);
   d.appendChild(box);
@@ -261,6 +267,8 @@ function removeMessage(chat, id) {
 }
 
 function setReply(m) {
+  if (editing) { editing = null; $("input").value = ""; autosize(); }
+  $("replybar").classList.remove("editing");
   replyTo = m;
   $("rname").textContent = m.from_me ? "You" : (m.push_name || nameOf(m.sender));
   $("rtext").textContent = label(m) || "Message";
@@ -268,8 +276,41 @@ function setReply(m) {
   $("input").focus();
 }
 
-function clearReply() { replyTo = null; $("replybar").hidden = true; }
-$("rclose").onclick = clearReply;
+function clearReply() { replyTo = null; editing = null; $("replybar").classList.remove("editing"); $("replybar").hidden = true; }
+$("rclose").onclick = () => { if (editing) { $("input").value = ""; autosize(); } clearReply(); };
+
+// ---- editing: WhatsApp allows changing your own text message for 15 minutes ----
+const EDIT_WINDOW_S = 15 * 60;
+function canEdit(m) {
+  return !!(m && m.from_me && m.kind === "text" && m.id && !m.pending && !String(m.id).startsWith("tmp-") && nowTs() - m.ts < EDIT_WINDOW_S - 10);
+}
+function startEdit(m) {
+  if (!canEdit(m)) return toast("Messages can only be edited for 15 minutes after sending");
+  if (m.mentions?.length) return toast("Messages that tag people cannot be edited here yet");
+  clearReply();
+  editing = m;
+  $("rname").textContent = "Editing message";
+  $("rtext").textContent = m.text;
+  $("replybar").classList.add("editing");
+  $("replybar").hidden = false;
+  const i = $("input");
+  i.value = m.text; autosize(); i.focus();
+  try { i.setSelectionRange(i.value.length, i.value.length); } catch (_) { /* not a real textarea */ }
+}
+// Our own copy and everyone else's copy change when the core reports an edit.
+function onEdited(m) {
+  if (editing && editing.id === m.id) clearReply();
+  if (current && current.jid === m.chat) {
+    const i = curMsgs.findIndex((y) => y.id === m.id);
+    if (i >= 0) {
+      const x = curMsgs[i];
+      x.text = m.text; x.edited = true;
+      const old = $("msgs").children[i];
+      if (old) { const el = msgEl(x); if (actsOpen === old) actsOpen = null; old.replaceWith(el); fixRuns(i - 1, i + 1); updateTicks(); }
+    }
+  }
+  loadChats(); // the chat list preview may be the edited text
+}
 
 function fmtSize(n) {
   if (!n) return "";
@@ -434,7 +475,12 @@ function renderChats() {
     let unread = 0;
     for (const c of chats.values()) unread += c.unread;
     if (unread !== lastUnread) { lastUnread = unread; invoke("set_unread", { count: unread }); }
-    visible = [...chats.values()].filter((c) => (c.ts > 0 || c === current) && (!q || display(c).toLowerCase().includes(q))).sort((a, b) => b.ts - a.ts);
+    const listed = [...chats.values()].filter((c) => (c.ts > 0 || c === current) && (!q || display(c).toLowerCase().includes(q)));
+    const arch = listed.filter((c) => c.archived && c.ts > 0);
+    if (!arch.length && showArchived) showArchived = false;
+    // Archived chats stay out of the main list (unless you search) and sit behind one "Archived" row.
+    visible = (q ? listed : listed.filter((c) => (showArchived ? c.archived : !c.archived))).sort((a, b) => b.ts - a.ts);
+    if (!q && (arch.length || showArchived)) frag.appendChild(archiveRow(arch));
     visible.forEach((c) => {
       const d = document.createElement("div");
       d.className = "chat" + (c === current ? " sel" : "");
@@ -443,12 +489,15 @@ function renderChats() {
       paintAvatar(d.firstChild, c);
       if (!avatarURL.has(c.jid)) chatLazy.observe(d);
       d.querySelector(".n span").textContent = display(c);
+      d.title = display(c); // shows the name when the list is collapsed to avatars
       const b = d.querySelector(".badge");
       if (c.unread) { b.hidden = false; b.textContent = c.unread; }
       const pEl = d.querySelector(".p"), tl = typingLabel(c);
       pEl.textContent = tl || c.last;
       if (tl) pEl.classList.add("typing");
       d.onclick = () => openChat(c);
+      d.oncontextmenu = (e) => { e.preventDefault(); chatMenu(e, c); };
+      if (c.archived) d.classList.add("arch");
       frag.appendChild(d);
     });
     $("chats").replaceChildren(frag);
@@ -761,23 +810,54 @@ function mentionText(m) {
   return t.replace(MENTION_RE, (all, u) => (us.has(u) ? "@" + mentionName(m, u) : all));
 }
 
-// Message body with tagged people highlighted. Digits that are not real tags stay as typed.
+// Web addresses in message text become links that open in the default browser.
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+const hasLink = (s) => /https?:\/\/|www\./i.test(s);
+function openLink(url) { window.__TAURI__.core.invoke("open_url", { url }).catch((e) => toast("Could not open the link: " + e)); }
+function appendLinked(frag, s) {
+  let last = 0;
+  for (const x of s.matchAll(URL_RE)) {
+    let u = x[0], cut = 0;
+    // a trailing . , ! ? or a closing bracket belongs to the sentence, not the address (a ")" stays when it has its "(")
+    while (u.length > 4) {
+      const c = u[u.length - 1];
+      if (/[.,;:!?'"\]}]/.test(c) || (c === ")" && (u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length)) { u = u.slice(0, -1); cut++; } else break;
+    }
+    if (!/^(https?:\/\/[^\s\/?#]+\.[^\s\/?#]{2,}|www\.[^\s\/?#]+\.[^\s\/?#]{2,})/i.test(u)) continue;
+    const href = /^www\./i.test(u) ? "https://" + u : u;
+    frag.append(s.slice(last, x.index));
+    const a = document.createElement("a");
+    a.className = "lnk"; a.textContent = u; a.href = href; a.title = href;
+    a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openLink(href); };
+    frag.append(a);
+    last = x.index + x[0].length - cut;
+  }
+  frag.append(s.slice(last));
+}
+
+// Message body with tagged people highlighted and links clickable. Digits that are not real tags stay as typed.
 function renderText(m, el) {
   const t = m.text || "";
-  if (!m.mentions?.length) { el.textContent = t; return; }
+  if (!m.mentions?.length) {
+    if (!hasLink(t)) { el.textContent = t; return; }
+    const f = document.createDocumentFragment();
+    appendLinked(f, t);
+    el.replaceChildren(f);
+    return;
+  }
   const us = mentionUsers(m);
   const frag = document.createDocumentFragment();
   let last = 0;
   for (const x of t.matchAll(MENTION_RE)) {
     if (!us.has(x[1])) continue;
-    frag.append(t.slice(last, x.index));
+    appendLinked(frag, t.slice(last, x.index));
     const s = document.createElement("span");
     s.className = "mention" + (selfUsers.has(x[1]) ? " me" : "");
     s.textContent = "@" + mentionName(m, x[1]);
     frag.append(s);
     last = x.index + x[0].length;
   }
-  frag.append(t.slice(last));
+  appendLinked(frag, t.slice(last));
   el.replaceChildren(frag);
 }
 
@@ -807,6 +887,7 @@ function msgEl(m) {
     const t = document.createElement("div");
     t.className = media ? "cap" : "";
     renderText(m, t);
+    if (m.edited) { const tag = document.createElement("span"); tag.className = "edtag"; tag.textContent = "edited"; t.append(" ", tag); }
     d.appendChild(t);
   } else if (!media) {
     d.classList.add("kind");
@@ -1010,7 +1091,7 @@ function renderHome() {
     $("hs-today").textContent = homeStats.today;
     $("hs-media").textContent = fmtBytes(homeStats.media_bytes);
   }
-  const all = [...chats.values()].filter((c) => c.ts > 0).sort((a, b) => b.ts - a.ts);
+  const all = [...chats.values()].filter((c) => c.ts > 0 && !c.archived).sort((a, b) => b.ts - a.ts);
   const unreadChats = all.filter((c) => c.unread);
   const list = (unreadChats.length ? unreadChats : all).slice(0, 6);
   $("hrecent-t").textContent = unreadChats.length ? "Waiting for you" : "Recent chats";
@@ -1153,6 +1234,16 @@ function stickBottom() {
   setTimeout(go, 600);
 }
 
+// While a message springs in (and its tick row and buttons appear a moment later) the list can briefly grow past
+// its box. Keep the scrollbar invisible for that moment, so it never flashes; the layout does not move.
+let quietTimer = 0;
+function quietScroll(ms = 1500) {
+  const box = $("msgs");
+  box.classList?.add("quiet");
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => box.classList?.remove("quiet"), ms);
+}
+
 function onMessage(m) {
   learn(m);
   if (!m.from_me) clearTyping(m.chat, m.is_group ? bareJid(m.sender) : m.chat); // a sent message ends "typing…"
@@ -1165,6 +1256,7 @@ function onMessage(m) {
     while (i > 0 && curMsgs[i - 1].ts > m.ts) i--;
     curMsgs.splice(i, 0, m);
     const box = $("msgs");
+    if (Date.now() / 1000 - m.ts < 20 || m.from_me) quietScroll();
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     const fits = box.scrollHeight <= box.clientHeight + 1; // a short chat has no scrollbar yet
     const el = msgEl(m);
@@ -1180,7 +1272,7 @@ function onMessage(m) {
     if (atBottom || m.from_me) stickBottom();
     if (!m.from_me) { if (viewing()) call({ cmd: "read", chat: c.jid }); else c.unread++; }
   } else if (!m.from_me) c.unread++;
-  if (!m.from_me && !m.pending && !prefs.dnd && m.ts >= Date.now() / 1000 - 60) playSfx("recv"); // not for backlog
+  if (!m.from_me && !m.pending && !c.archived && !prefs.dnd && m.ts >= Date.now() / 1000 - 60) playSfx("recv"); // not for backlog, nor for archived chats
   maybeNotify(c, m);
   renderChats();
 }
@@ -1189,6 +1281,7 @@ function onMessage(m) {
 // reconnect (older than a minute) is skipped so it does not turn into a flood.
 async function maybeNotify(c, m) {
   if (m.from_me || m.pending) return;
+  if (c.archived) return; // archived chats keep their unread badge but never pop up
   if (m.ts < Date.now() / 1000 - 60) return;
   if (prefs.dnd || !prefs.notifs) return;
   if (await appActive()) return; // you are looking at the app: no popups for anything
@@ -1217,7 +1310,7 @@ listen("toast-reply", async (e) => {
   if (!r.ok) return toast("Reply failed: " + r.error);
   playSfx("send");
   c.unread = 0; call({ cmd: "read", chat });
-  onMessage({ id: r.msg_id, chat, from_me: true, is_group: chat.endsWith("@g.us"), kind: "text", text, sender: "", ts: Math.floor(Date.now() / 1000), noFx: true });
+  onMessage({ id: r.msg_id, chat, from_me: true, is_group: chat.endsWith("@g.us"), kind: "text", text, sender: "", ts: nowTs(), noFx: true });
 });
 listen("toast-read", (e) => {
   const c = chats.get(e.payload);
@@ -1248,7 +1341,7 @@ const prefs = {
   sfx: true, sfxVol: 0.6, sfxSend: true, sfxRecv: true, sfxStyle: "pop",
   enterSends: true, clock: "auto", showTyping: true, msgSize: 14, compact: false, reduceMotion: false,
   notifs: true, notifText: true, blurPreviews: false,
-  giphyKey: "", updateCheck: true,
+  giphyKey: "", updateCheck: true, callAlerts: true,
   notifStyle: "custom", toastCorner: "br", toastSecs: 7,   // "custom" = WaChat popup, "windows" = Windows toast
 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem("wachat-prefs") || "{}")); } catch (_) { /* defaults */ }
@@ -1358,6 +1451,55 @@ const Sfx = (() => {
     STYLES,
     state: () => (ctx ? ctx.state : "none"),
     warm() { const a = ac(); a?.resume?.(); }, // call from a user gesture so the engine allows sound later
+    // A phone-style double ring for an incoming call.
+    ring(vol) {
+      try {
+        const a = ac();
+        if (!a || !a.createOscillator) return;
+        a.resume?.();
+        const t = a.currentTime + 0.01, v = Math.max(0, Math.min(1, vol)) * 0.3;
+        for (const o of [0, 0.42]) { tone(a, t + o, 880, 880, 0.3, v, "triangle"); tone(a, t + o, 1320, 1320, 0.3, v * 0.35, "sine"); }
+      } catch (e) { console.error("sound failed", e); }
+    },
+    // The nuke: a bomb whistling down for `fall` seconds, then a deep boom, a crackling blast and a long rumble.
+    nuke(vol, fall) {
+      try {
+        const a = ac();
+        if (!a || !a.createOscillator || !a.createBuffer) return;
+        a.resume?.();
+        const v = Math.max(0, Math.min(1, vol)), t0 = a.currentTime + 0.02, hit = t0 + Math.max(0.1, fall);
+        const out = a.createDynamicsCompressor(); // keeps the blast loud without clipping
+        const master = a.createGain(); master.gain.value = 0.9 * v;
+        out.connect(master); master.connect(a.destination);
+        const noise = (secs, brown) => {
+          const buf = a.createBuffer(1, Math.ceil(a.sampleRate * secs), a.sampleRate), d = buf.getChannelData(0);
+          let last = 0;
+          for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; last = brown ? (last + 0.02 * w) / 1.02 : w; d[i] = brown ? last * 3.5 : w; }
+          const s = a.createBufferSource(); s.buffer = buf; return s;
+        };
+        // falling whistle
+        const wo = a.createOscillator(), wg = a.createGain(), wf = a.createBiquadFilter();
+        wo.type = "sawtooth"; wo.frequency.setValueAtTime(1700, t0); wo.frequency.exponentialRampToValueAtTime(240, hit);
+        wf.type = "bandpass"; wf.Q.value = 4; wf.frequency.setValueAtTime(1700, t0); wf.frequency.exponentialRampToValueAtTime(240, hit);
+        wg.gain.setValueAtTime(0.0001, t0); wg.gain.exponentialRampToValueAtTime(0.5, hit - 0.05); wg.gain.linearRampToValueAtTime(0.0001, hit + 0.04);
+        wo.connect(wf); wf.connect(wg); wg.connect(out); wo.start(t0); wo.stop(hit + 0.06);
+        // blast: noise that closes from bright to dull
+        const bl = noise(2.6, false), bf = a.createBiquadFilter(), bg = a.createGain();
+        bf.type = "lowpass"; bf.frequency.setValueAtTime(5200, hit); bf.frequency.exponentialRampToValueAtTime(110, hit + 2.2);
+        bg.gain.setValueAtTime(0.0001, hit); bg.gain.exponentialRampToValueAtTime(1, hit + 0.012); bg.gain.exponentialRampToValueAtTime(0.0001, hit + 2.5);
+        bl.connect(bf); bf.connect(bg); bg.connect(out); bl.start(hit); bl.stop(hit + 2.6);
+        // thump: a sine falling through the floor
+        const th = a.createOscillator(), tg = a.createGain();
+        th.type = "sine"; th.frequency.setValueAtTime(120, hit); th.frequency.exponentialRampToValueAtTime(26, hit + 1);
+        tg.gain.setValueAtTime(0.0001, hit); tg.gain.exponentialRampToValueAtTime(1.2, hit + 0.015); tg.gain.exponentialRampToValueAtTime(0.0001, hit + 1.3);
+        th.connect(tg); tg.connect(out); th.start(hit); th.stop(hit + 1.4);
+        // rumble: slow brown noise
+        const ru = noise(3.6, true), rf = a.createBiquadFilter(), rg = a.createGain();
+        rf.type = "lowpass"; rf.frequency.value = 180;
+        rg.gain.setValueAtTime(0.0001, hit); rg.gain.exponentialRampToValueAtTime(0.9, hit + 0.12); rg.gain.exponentialRampToValueAtTime(0.0001, hit + 3.4);
+        ru.connect(rf); rf.connect(rg); rg.connect(out); ru.start(hit); ru.stop(hit + 3.6);
+      } catch (e) { console.error("sound failed", e); }
+    },
     play(kind, style, vol) {
       try { // a sound problem must never get in the way of sending or receiving
         const a = ac();
@@ -1432,6 +1574,8 @@ const listener = (e) => {
       break;
     case "deleted": if (m.chat === "status@broadcast") loadStories(); else { removeMessage(m.chat, m.id); loadChats(); } break;
     case "typing": onTyping(m); break;
+    case "edited": onEdited(m); break;
+    case "call": onCall(m); break;
     case "receipt":
       if (current && m.chat === current.jid) {
         for (const u of m.updates) {
@@ -1479,6 +1623,27 @@ function animateHidden(el, ms = 190) {
 }
 ["stickers", "fxpop", "recbar", "typingbar"].forEach((id) => animateHidden($(id)));
 
+// Our messages are timed by the WhatsApp servers, so a computer clock that is a few seconds off would make them
+// sort wrongly next to the other person's. Learn the difference from every send and use it for the next one,
+// and put the message where the server's time says it belongs.
+function syncClock(m, serverTs) {
+  const d = serverTs - Date.now() / 1000;
+  clockSkew = Math.abs(d) < 3 ? 0 : Math.max(-900, Math.min(900, Math.round(d)));
+  if (m.ts === serverTs) return;
+  m.ts = serverTs;
+  const i = curMsgs.indexOf(m);
+  if (i < 0) return;
+  const rest = curMsgs.filter((y) => y !== m); // where it belongs once it is taken out of the list
+  let k = rest.length;
+  while (k > 0 && rest[k - 1].ts > m.ts) k--;
+  if (k === i) return;
+  const box = $("msgs"), el = box.children[i];
+  curMsgs = rest; curMsgs.splice(k, 0, m);
+  if (el) { el.remove(); box.insertBefore(el, box.children[k] || null); }
+  fixRuns(Math.min(i, k) - 1, Math.max(i, k) + 1);
+  updateTicks();
+}
+
 // A little flourish on the Send button when a message goes out.
 function heartBurst(from) {
   const r = from.getBoundingClientRect();
@@ -1523,13 +1688,21 @@ $("composer").onsubmit = (ev) => {
   }
   text = text.trim();
   if (!text) return;
+  if (editing) { // the box holds an edit, not a new message
+    const target = editing;
+    $("input").value = ""; autosize(); mentionPicks = []; closeMentions(); clearReply();
+    if (text === target.text) return; // nothing changed
+    if (!canEdit(target)) return toast("It is too late to edit that message");
+    call({ cmd: "edit_msg", chat: target.chat, msg_id: target.id, text }).then((r) => { if (!r.ok) toast("Could not edit: " + r.error); });
+    return;
+  }
   if (prefs.freakChats[current.jid]) text = freakify(text);
   $("input").value = ""; autosize();
   mentionPicks = [];
   closeMentions();
 
   const c = current;
-  const m = { chat: c.jid, from_me: true, is_group: isGroup, text, kind: "text", ts: Math.floor(Date.now() / 1000), sender: "" };
+  const m = { chat: c.jid, from_me: true, is_group: isGroup, text, kind: "text", ts: nowTs(), sender: "" };
   const msg = { cmd: "send_text", to: c.jid, text };
   if (mentions.length) { m.mentions = mentions; m.mention_names = names; msg.mentions = mentions; }
   if (replyTo) {
@@ -1544,7 +1717,9 @@ $("composer").onsubmit = (ev) => {
   call(msg).then((r) => {
     if (!r.ok) return toast("Send failed: " + r.error);
     // Give the optimistic copy its real id so it can be replied to and quoted right away.
+    quietScroll(); // the sent tick and the message buttons are about to change the height
     m.id = r.msg_id;
+    if (r.ts) syncClock(m, r.ts);
     const i = curMsgs.indexOf(m), el = $("msgs").children[i];
     if (el) { el.dataset.id = m.id; addReplyBtn(el, m); refreshTick(m); stickBottom(); }
   });
@@ -1619,7 +1794,7 @@ async function sendStickerFile(p, optimistic) {
   let tmp = null;
   if (optimistic) { // show it right away (dimmed) and swap in the real message once the server accepts it
     tmp = { id: "tmp-" + nextId, chat, from_me: true, is_group: false, kind: "sticker", text: "", sender: "",
-      ts: Math.floor(Date.now() / 1000), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true };
+      ts: nowTs(), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true };
     onMessage(tmp);
   }
   const r = await call({ cmd: "send_sticker", to: chat, path: p });
@@ -1632,7 +1807,7 @@ async function sendStickerFile(p, optimistic) {
 }
 
 // ---- nuke: a bomb drops across the window, then a sticker lands in the chat ----
-const NUKE_STICKER = "C:\\Users\\bibha\\Downloads\\sticker-ACAC9222.webp";
+const NUKE_STICKER = "builtin:nuke"; // the sticker is built into the program, so it exists on every computer
 const BOMB_SVG = `<svg viewBox="0 0 60 140" width="64" height="150" aria-hidden="true"><defs><linearGradient id="nkg" x1="0" x2="1"><stop offset="0" stop-color="#2b3340"/><stop offset=".45" stop-color="#6b7686"/><stop offset="1" stop-color="#262d38"/></linearGradient></defs>
 <path d="M14 96 L1 126 L17 113Z M46 96 L59 126 L43 113Z M25 108h10v26H25z" fill="#2f3743" stroke="#11151b"/>
 <path d="M30 4C45 24 47 44 47 70c0 26-4 36-17 42C17 106 13 96 13 70 13 44 15 24 30 4Z" fill="url(#nkg)" stroke="#11151b" stroke-width="1.5"/>
@@ -1644,6 +1819,7 @@ function nukeFx() {
   document.body.appendChild(o);
   const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const hit = calm ? 150 : 1150;
+  if (prefs.sfx) Sfx.nuke(prefs.sfxVol, hit / 1000);
   setTimeout(() => { o.classList.add("boom"); document.body.classList.add("nk-shake"); }, hit);
   setTimeout(() => document.body.classList.remove("nk-shake"), hit + 700);
   setTimeout(() => o.remove(), hit + 2600);
@@ -1686,9 +1862,20 @@ $("sbtn").onclick = async () => {
   const p = $("stickers");
   p.hidden = !p.hidden;
   if (p.hidden) return;
+  $("fxpop").hidden = true; // only one of the two pop-ups at a time
   if (panelTab === "gif") return openGifTab();
+  if (panelTab === "music") return openMusicTab();
   renderStickerGrid((await call({ cmd: "stickers" })).stickers || []);
 };
+
+// Clicking anywhere outside the sticker panel closes it (the sticker button itself toggles it).
+document.addEventListener("pointerdown", (e) => {
+  const p = $("stickers"), t = e.target;
+  if (p.hidden || !t || !t.closest) return;
+  if (t.closest("#stickers") || t.closest("#sbtn")) return;
+  p.hidden = true;
+}, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("stickers").hidden) $("stickers").hidden = true; });
 
 // ---- GIF browser (GIPHY). Needs a free API key from developers.giphy.com, kept only on this computer. ----
 let panelTab = "stk";
@@ -1697,8 +1884,11 @@ function setPanelTab(t) {
   panelTab = t;
   $("tabstk").classList.toggle("on", t === "stk");
   $("tabgif").classList.toggle("on", t === "gif");
+  $("tabmusic").classList.toggle("on", t === "music");
   $("stkpane").hidden = t !== "stk";
   $("gifpane").hidden = t !== "gif";
+  $("musicpane").hidden = t !== "music";
+  stopPreview();
 }
 $("tabstk").onclick = async () => { setPanelTab("stk"); renderStickerGrid((await call({ cmd: "stickers" })).stickers || []); };
 $("tabgif").onclick = () => openGifTab();
@@ -1774,6 +1964,147 @@ async function sendGif(url) {
   if (r.ok) { if (r.message) onMessage(r.message); } else toast("GIF failed: " + r.error);
 }
 
+
+// ---- music: search a song and send its name ----
+// Songs come from the iTunes catalogue (no account or key). Sending posts the title and artist as text, with no link.
+$("tabmusic").onclick = () => openMusicTab();
+const song = { seq: 0, busy: false };
+const bigArt = (u) => String(u || "").replace(/\/\d+x\d+(bb)?(-\d+)?\.(jpg|png)/, "/200x200bb.$3");
+const oneOf = (l) => l[Math.floor(Math.random() * l.length)];
+const LUCKY_GENRES = ["pop", "rock", "hip-hop", "r-n-b", "dance", "indie", "latin", "k-pop", "soul", "country", "electro", "jazz", "punk", "metal", "reggae", "afrobeat", "blues", "folk"];
+const ITUNES_GENRES = [0, 14, 21, 18, 15, 6, 17, 7, 20, 12, 24, 2]; // 0 = all genres
+const ITUNES_STORES = ["us", "gb", "in", "au", "ca", "de", "fr", "br", "jp", "mx"];
+let songAudio = null, songAudioBtn = null;
+
+function stopPreview() {
+  if (songAudio) { songAudio.pause(); songAudio = null; }
+  if (songAudioBtn) { songAudioBtn.classList.remove("on"); songAudioBtn = null; }
+}
+function togglePreview(s, btn) {
+  if (songAudioBtn === btn) return stopPreview();
+  stopPreview();
+  songAudio = new Audio(s.preview); songAudioBtn = btn; btn.classList.add("on");
+  songAudio.volume = 0.7;
+  songAudio.onended = stopPreview;
+  songAudio.onerror = () => { stopPreview(); toast("No preview available for that one"); };
+  songAudio.play().catch(() => stopPreview());
+}
+
+async function itunesSearch(q) {
+  const res = await fetch("https://itunes.apple.com/search?media=music&entity=song&limit=15&term=" + encodeURIComponent(q));
+  if (!res.ok) throw new Error("Music search answered " + res.status);
+  return ((await res.json()).results || []).filter((x) => x.trackName).map((x) => ({
+    id: String(x.trackId), title: x.trackName, artist: x.artistName, art: bigArt(x.artworkUrl100), preview: x.previewUrl || "" }));
+}
+async function songSearch(q) { return itunesSearch(q); }
+async function luckySong() { return luckyItunes(); }
+async function luckyItunes() { // a random country\u2019s top songs for a random genre
+  const g = oneOf(ITUNES_GENRES), url = `https://itunes.apple.com/${oneOf(ITUNES_STORES)}/rss/topsongs/limit=100${g ? "/genre=" + g : ""}/json`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Music charts answered " + res.status);
+  const list = (await res.json()).feed?.entry || [];
+  const e = oneOf([].concat(list));
+  if (!e) throw new Error("Nothing came up, try again");
+  const title = e["im:name"]?.label || "", artist = e["im:artist"]?.label || "";
+  const imgs = e["im:image"] || [], links = [].concat(e.link || []);
+  const prev = links.find((l) => l.attributes?.rel === "enclosure")?.attributes?.href || "";
+  return { id: e.id?.attributes?.["im:id"] || title, title, artist, art: bigArt(imgs[imgs.length - 1]?.label), preview: prev };
+}
+
+async function sendPlainText(text) {
+  const c = current;
+  if (!c) return false;
+  const r = await call({ cmd: "send_text", to: c.jid, text });
+  if (!r.ok) { toast("Send failed: " + r.error); return false; }
+  playSfx("send");
+  onMessage({ id: r.msg_id, chat: c.jid, from_me: true, is_group: c.jid.endsWith("@g.us"), kind: "text", text, sender: "", ts: Math.floor(Date.now() / 1000) });
+  return true;
+}
+// Names only by default; "Search in Spotify" adds a link that opens Spotify\u2019s search for the song.
+const spotifySearchLink = (s) => "https://open.spotify.com/search/" + encodeURIComponent(s.title + " " + s.artist);
+async function sendSong(s, withSpotify) {
+  stopPreview();
+  $("stickers").hidden = true;
+  await sendPlainText(`\u{1F3B5} ${s.title} \u2014 ${s.artist}` + (withSpotify ? "\n" + spotifySearchLink(s) : ""));
+}
+const SPOTIFY_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#1DB954"/><path d="M6.4 9.1c3.9-1.2 8.3-.9 11.6 1M7.1 12.3c3.2-.9 6.5-.6 9.1 1M7.8 15.3c2.5-.7 4.9-.4 6.8.8" fill="none" stroke="#06140a" stroke-width="1.7" stroke-linecap="round"/></svg>';
+function spotifyBtn(s, label) {
+  const b = h("button", { type: "button", class: label ? "lkspot" : "sspot", title: "Search in Spotify", "aria-label": "Search in Spotify", onclick: (e) => { e.stopPropagation(); sendSong(s, true); } });
+  b.innerHTML = SPOTIFY_ICON + (label ? "<span>Search in Spotify</span>" : "");
+  return b;
+}
+
+function songArt(s) {
+  const a = h("span", { class: "sart" });
+  if (s.art) a.append(h("img", { src: s.art, alt: "", loading: "lazy", draggable: "false" }));
+  return a;
+}
+function previewBtn(s) {
+  if (!s.preview) return null;
+  const b = h("button", { type: "button", class: "sprev", title: "Play a 30 second preview", "aria-label": "Play preview" });
+  b.innerHTML = '<svg class="i-play" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M3 1.8v8.4a.5.5 0 0 0 .77.42l6.6-4.2a.5.5 0 0 0 0-.84l-6.6-4.2A.5.5 0 0 0 3 1.8Z"/></svg><svg class="i-stop" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1.4"/></svg>';
+  b.onclick = (e) => { e.stopPropagation(); togglePreview(s, b); };
+  return b;
+}
+function songRow(s) {
+  const send = h("button", { type: "button", class: "ssend ic", title: "Send the song name", "aria-label": "Send", onclick: (e) => { e.stopPropagation(); sendSong(s); } });
+  send.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M21.2 3.2 3.4 10.1a.6.6 0 0 0 0 1.1l6.2 2.5 2.5 6.2a.6.6 0 0 0 1.1 0L20.9 4a.6.6 0 0 0-.4-.8.6.6 0 0 0-.2 0Z"/></svg>';
+  const row = h("div", { class: "srowsong", tabindex: "0", role: "button", onclick: () => sendSong(s), onkeydown: (e) => { if (e.key === "Enter") sendSong(s); } },
+    songArt(s), h("span", { class: "sinfo" }, h("b", {}, s.title), h("small", {}, s.artist)), spotifyBtn(s), send);
+  return row;
+}
+function renderSongs(list, empty) {
+  const box = $("songlist");
+  if (!list.length) return box.replaceChildren(h("div", { class: "empty" }, empty || "No songs found."));
+  box.replaceChildren(...list.map(songRow));
+  box.scrollTop = 0;
+}
+function showSongError(e) {
+  console.error("music failed", e);
+  $("songlist").replaceChildren(h("div", { class: "empty" }, "Couldn\u2019t get songs: " + (e.message || e)));
+}
+
+let songTimer = 0;
+async function runSongSearch() {
+  const q = $("songq").value.trim(), seq = ++song.seq;
+  if (!q) return songHome();
+  $("songlist").replaceChildren(h("div", { class: "empty" }, "Searching\u2026"));
+  try { const l = await songSearch(q); if (seq === song.seq) renderSongs(l); } catch (e) { if (seq === song.seq) showSongError(e); }
+}
+function songHome() {
+  song.seq++;
+  $("songlist").replaceChildren(h("div", { class: "empty" }, "Type a song or an artist, or try your luck."));
+}
+$("songq").oninput = () => { clearTimeout(songTimer); songTimer = setTimeout(runSongSearch, 380); };
+$("songq").onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(songTimer); runSongSearch(); } };
+
+function luckyCard(s) {
+  const again = () => feelLucky();
+  return h("div", { class: "luckycard" },
+    h("div", { class: "lkart" }, songArt(s)),
+    h("div", { class: "lkinfo" }, h("small", {}, "Your random pick"), h("b", {}, s.title), h("span", {}, s.artist)),
+    h("div", { class: "lkbtns" }, h("button", { type: "button", class: "ssend big", onclick: () => sendSong(s) }, "Send it"),
+      h("button", { type: "button", class: "lkagain", onclick: again }, "Another")),
+    spotifyBtn(s, true));
+}
+async function feelLucky() {
+  if (song.busy) return;
+  song.busy = true; stopPreview();
+  const seq = ++song.seq, btn = $("lucky");
+  btn.classList.add("spin");
+  $("songq").value = "";
+  try { const s = await luckySong(); if (seq === song.seq) $("songlist").replaceChildren(luckyCard(s)); }
+  catch (e) { if (seq === song.seq) showSongError(e); }
+  finally { song.busy = false; btn.classList.remove("spin"); }
+}
+$("lucky").onclick = feelLucky;
+
+function openMusicTab() {
+  setPanelTab("music");
+  if (!$("songlist").children.length) songHome();
+  $("songq").focus();
+}
+if (typeof MutationObserver === "function") new MutationObserver(() => { if ($("stickers").hidden) stopPreview(); }).observe($("stickers"), { attributes: true, attributeFilter: ["hidden"] });
 $("sadd").onclick = async () => {
   const paths = await pickFiles({ filters: [{ name: "WebP stickers", extensions: ["webp"] }] });
   let list;
@@ -2143,7 +2474,7 @@ function renderFx() {
   $("fxbtn").classList.toggle("on", active);
 }
 const FX_ICON = $("fxbtn").innerHTML; // the sparkle shown when no effect is chosen
-$("fxbtn").onclick = (e) => { e.stopPropagation(); const p = $("fxpop"); p.hidden = !p.hidden; if (!p.hidden) renderFx(); };
+$("fxbtn").onclick = (e) => { e.stopPropagation(); const p = $("fxpop"); p.hidden = !p.hidden; if (!p.hidden) { $("stickers").hidden = true; renderFx(); } };
 document.addEventListener("click", (e) => { const p = $("fxpop"); if (!p.hidden && !p.contains(e.target)) p.hidden = true; });
 renderFx();
 function paintRecording() {
@@ -2252,7 +2583,7 @@ function openModal(...nodes) {
   $("mbox").replaceChildren(h("div", { class: "mscroll" }, close, ...nodes));
   $("modal").hidden = false;
 }
-function closeModal() { $("modal").hidden = true; $("mbox").replaceChildren(); $("mbox").className = "mbox"; }
+function closeModal() { $("modal").hidden = true; $("modal").classList.remove("full", "leaving"); $("mbox").replaceChildren(); $("mbox").className = "mbox"; }
 $("modal").onmousedown = (e) => { if (e.target === $("modal")) closeModal(); };
 
 // ---- group settings ---------------------------------------------------------
@@ -2279,100 +2610,132 @@ const iHead = (t) => h("div", { class: "ihead" }, t);
 const pillBtn = (label, onclick, kind) => h("button", { type: "button", class: "ipill" + (kind ? " " + kind : ""), onclick }, label);
 const copyText = async (txt, ok) => { try { await navigator.clipboard.writeText(txt); toast(ok); } catch { toast(txt); } };
 
-async function openGroupPanel() {
+// Info pages for a group or a person: the same full-window glass layout as Settings, with tabs.
+function openInfoPage(title, tabs, tab, go, page) {
+  const bar = h("div", { class: "stabs", role: "tablist" }, tabs.map(([id, name]) =>
+    h("button", { type: "button", class: "stab" + (id === tab ? " on" : ""), role: "tab", onclick: () => go(id) }, name)));
+  openModal(h("h2", {}, title), bar, h("div", { class: "spage" }, page));
+  $("mbox").className = "mbox wide settings ios";
+  $("modal").classList.add("full");
+}
+const infoSec = (t) => h("div", { class: "ssec" }, t);
+const infoHero = (av, name, sub, actions) => h("div", { class: "ihero" }, av,
+  h("div", { class: "ihtx" }, h("h3", {}, name), h("div", { class: "dim" }, sub), actions && actions.filter(Boolean).length ? h("div", { class: "hero-actions" }, actions) : null));
+const actRow = (title, sub, ...ctl) => iRow(h("span", { class: "stx" }, h("b", {}, title), sub ? h("small", {}, sub) : null), ...ctl);
+
+// What you can do with the chat itself: all of it only affects this app, never your phone.
+function chatActionsCard(c) {
+  return iCard(
+    actRow(c.archived ? "Archived" : "Archive chat", c.archived ? "It is hidden from your main chat list." : "Hide it from the main list. New messages still arrive.",
+      pillBtn(c.archived ? "Unarchive" : "Archive", async () => { await setArchived(c, !c.archived); closeModal(); }, "ghost")),
+    freakRow(),
+    h("button", { type: "button", class: "irow-danger", onclick: () => askDeleteChat(c) }, "Delete chat from this app"));
+}
+
+async function openGroupPanel(tab = "overview", cached) {
   const c = current;
   if (!c || !c.jid.endsWith("@g.us")) return;
-  const r = await call({ cmd: "group_info", chat: c.jid });
+  const r = cached || await call({ cmd: "group_info", chat: c.jid });
   if (current !== c) return;
   if (!r.ok) return toast("Could not load the group: " + r.error);
   const admin = r.self_admin;
   const canEdit = admin || !r.locked; // "only admins edit info" stops members
-  const reload = () => { if (current === c && !$("modal").hidden) openGroupPanel(); };
+  const reload = () => { if (current === c && !$("modal").hidden) openGroupPanel(tab); };
   const set = async (key, extra, msg) => { const x = await groupAction(c.jid, { cmd: "group_set", key, ...extra }, msg); if (x) reload(); return x; };
   const act = async (req, msg) => { if (await groupAction(c.jid, req, msg)) reload(); };
+  const nm = r.name || display(c);
+  const TABS = [["overview", "Overview"], ["members", "Members \u00B7 " + r.members.length], ["settings", "Settings"], ["invite", "Invite & leave"]];
+  let page = [];
 
-  const av = h("span", { class: "av hero" }); paintAvatar(av, { jid: c.jid, name: r.name || display(c) });
-  const hero = h("div", { class: "hero-wrap" }, av, h("h2", { class: "hero-name" }, r.name || display(c)),
-    h("div", { class: "dim" }, `Group \u00B7 ${r.members.length} member${r.members.length === 1 ? "" : "s"}`),
-    h("div", { class: "hero-actions" },
+  if (tab === "overview") {
+    const av = h("span", { class: "av hero" }); paintAvatar(av, { jid: c.jid, name: nm });
+    const hero = infoHero(av, nm, `Group \u00B7 ${r.members.length} member${r.members.length === 1 ? "" : "s"}`, [
       canEdit ? pillBtn("Change photo", async () => {
         const [p] = await pickFiles({ multiple: false, filters: [{ name: "Pictures", extensions: ["jpg", "jpeg", "png", "webp", "gif"] }] });
         if (p) act({ cmd: "group_photo", path: p }, "Photo changed");
       }) : null,
-      canEdit ? pillBtn("Remove photo", () => { if (confirm("Remove the group photo?")) act({ cmd: "group_photo", path: "" }, "Photo removed"); }, "ghost") : null));
-
-  const nameIn = h("input", { type: "text", value: r.name || "", maxLength: 25, disabled: !canEdit, class: "iinput", placeholder: "Group name" });
-  const topicIn = h("textarea", { value: r.topic || "", maxLength: 2048, disabled: !canEdit, class: "iinput", placeholder: "Add a group description", rows: 3 });
-  const info = iCard(
-    iRow(h("span", { class: "ilabel" }, "Name"), nameIn, canEdit ? pillBtn("Save", () => set("name", { text: nameIn.value }, "Name changed")) : null),
-    iRow(h("span", { class: "ilabel top" }, "About"), topicIn, canEdit ? pillBtn("Save", () => set("topic", { text: topicIn.value }, "Description saved")) : null));
-
-  const dis = h("select", { class: "isel", disabled: !canEdit, onchange: () => set("disappearing", { seconds: +dis.value }, "Saved") },
-    [[0, "Off"], [86400, "24 hours"], [604800, "7 days"], [7776000, "90 days"]].map(([v, t]) => h("option", { value: v, selected: v === r.disappearing }, t)));
-  const settings = iCard(
-    iRow(h("span", { class: "stx" }, h("b", {}, "Disappearing messages"), h("small", {}, "New messages vanish after this time")), dis),
-    switchRow("Only admins can send", "Everyone else can read but not write", r.announce, (v) => set("announce", { value: v }, "Saved").then((x) => !!x), !admin),
-    switchRow("Only admins can edit info", "Name, photo, description and timer", r.locked, (v) => set("locked", { value: v }, "Saved").then((x) => !!x), !admin));
-
-  const members = r.members.slice().sort((a, b) => (b.admin - a.admin) || (a.name || a.user).localeCompare(b.name || b.user));
-  const rows = members.map((p) => {
-    const nm = p.name || (p.phone ? "+" + p.phone : "Member");
-    const mav = h("span", { class: "av" }); paintAvatar(mav, { jid: p.jid, name: nm });
-    const tags = [];
-    if (admin && !p.me) {
-      tags.push(pillBtn(p.admin ? "Remove admin" : "Make admin", () => act({ cmd: "group_participants", action: p.admin ? "demote" : "promote", jids: [p.jid] }, "Saved"), "ghost"));
-      if (!p.owner) tags.push(pillBtn("Remove", () => { if (confirm(`Remove ${nm} from the group?`)) act({ cmd: "group_participants", action: "remove", jids: [p.jid] }, "Removed"); }, "danger"));
+      canEdit ? pillBtn("Remove photo", () => { if (confirm("Remove the group photo?")) act({ cmd: "group_photo", path: "" }, "Photo removed"); }, "ghost") : null]);
+    const nameIn = h("input", { type: "text", value: r.name || "", maxLength: 25, disabled: !canEdit, class: "iinput", placeholder: "Group name" });
+    const topicIn = h("textarea", { value: r.topic || "", maxLength: 2048, disabled: !canEdit, class: "iinput", placeholder: "Add a group description", rows: 3 });
+    page = [hero, infoSec("Info"), iCard(
+      iRow(h("span", { class: "ilabel" }, "Name"), nameIn, canEdit ? pillBtn("Save", () => set("name", { text: nameIn.value }, "Name changed")) : null),
+      iRow(h("span", { class: "ilabel top" }, "About"), topicIn, canEdit ? pillBtn("Save", () => set("topic", { text: topicIn.value }, "Description saved")) : null)),
+      infoSec("This chat"), chatActionsCard(c)];
+  } else if (tab === "members") {
+    const members = r.members.slice().sort((a, b) => (b.admin - a.admin) || (a.name || a.user).localeCompare(b.name || b.user));
+    const rows = members.map((p) => {
+      const mn = p.name || (p.phone ? "+" + p.phone : "Member");
+      const mav = h("span", { class: "av" }); paintAvatar(mav, { jid: p.jid, name: mn });
+      const tags = [];
+      if (admin && !p.me) {
+        tags.push(pillBtn(p.admin ? "Remove admin" : "Make admin", () => act({ cmd: "group_participants", action: p.admin ? "demote" : "promote", jids: [p.jid] }, "Saved"), "ghost"));
+        if (!p.owner) tags.push(pillBtn("Remove", () => { if (confirm(`Remove ${mn} from the group?`)) act({ cmd: "group_participants", action: "remove", jids: [p.jid] }, "Removed"); }, "danger"));
+      }
+      return iRow(mav, h("span", { class: "iname", title: p.phone ? "+" + p.phone : "" }, mn + (p.me ? " (you)" : "")),
+        p.owner ? h("span", { class: "itag" }, "owner") : p.admin ? h("span", { class: "itag" }, "admin") : null, tags);
+    });
+    page = [];
+    if (admin) {
+      const q = h("input", { type: "text", class: "iinput", placeholder: "Add people\u2026 search your contacts" });
+      const res = h("div", { class: "ires" });
+      const inGroup = new Set(r.members.flatMap((p) => [p.jid, p.phone && p.phone + "@s.whatsapp.net"].filter(Boolean)));
+      q.oninput = async () => {
+        const t = q.value.trim().toLowerCase();
+        const hits = t ? (await loadContacts()).filter((x) => !inGroup.has(x.jid) && (x.name.toLowerCase().includes(t) || (x.phone || "").includes(t.replace(/\D/g, "") || "\0"))).slice(0, 8) : [];
+        res.replaceChildren(...hits.map((x) => iRow(h("span", { class: "iname" }, x.name, " ", h("small", { class: "dim" }, x.phone ? "+" + x.phone : "")),
+          pillBtn("Add", () => act({ cmd: "group_participants", action: "add", jids: [x.jid] }, "Added " + x.name)))));
+      };
+      page.push(infoSec("Add people"), iCard(iRow(q), res));
     }
-    return iRow(mav, h("span", { class: "iname", title: p.phone ? "+" + p.phone : "" }, nm + (p.me ? " (you)" : "")),
-      p.owner ? h("span", { class: "itag" }, "owner") : p.admin ? h("span", { class: "itag" }, "admin") : null, tags);
-  });
-  const memberCards = [iCard(rows)];
-  if (admin) {
-    const q = h("input", { type: "text", class: "iinput", placeholder: "Add people\u2026 search your contacts" });
-    const res = h("div", { class: "ires" });
-    const inGroup = new Set(r.members.flatMap((p) => [p.jid, p.phone && p.phone + "@s.whatsapp.net"].filter(Boolean)));
-    q.oninput = async () => {
-      const t = q.value.trim().toLowerCase();
-      const hits = t ? (await loadContacts()).filter((x) => !inGroup.has(x.jid) && (x.name.toLowerCase().includes(t) || (x.phone || "").includes(t.replace(/\D/g, "") || "\0"))).slice(0, 8) : [];
-      res.replaceChildren(...hits.map((x) => iRow(h("span", { class: "iname" }, x.name, " ", h("small", { class: "dim" }, x.phone ? "+" + x.phone : "")),
-        pillBtn("Add", () => act({ cmd: "group_participants", action: "add", jids: [x.jid] }, "Added " + x.name)))));
-    };
-    memberCards.push(iCard(iRow(q), res));
+    page.push(infoSec(`${r.members.length} member${r.members.length === 1 ? "" : "s"}`), iCard(rows));
+  } else if (tab === "settings") {
+    const dis = dropdown([[0, "Off"], [86400, "24 hours"], [604800, "7 days"], [7776000, "90 days"]], r.disappearing, (v) => set("disappearing", { seconds: +v }, "Saved"), { disabled: !canEdit });
+    page = [infoSec("Messages"), iCard(
+      iRow(h("span", { class: "stx" }, h("b", {}, "Disappearing messages"), h("small", {}, "New messages vanish after this time")), dis),
+      switchRow("Only admins can send", "Everyone else can read but not write", r.announce, (v) => set("announce", { value: v }, "Saved").then((x) => !!x), !admin),
+      switchRow("Only admins can edit info", "Name, photo, description and timer", r.locked, (v) => set("locked", { value: v }, "Saved").then((x) => !!x), !admin))];
+    if (!admin) page.push(h("p", { class: "dim", style: "margin:10px 6px" }, "Only group admins can change these."));
+  } else {
+    page = [infoSec("Invite link"), iCard(
+      actRow("Group invite link", "Anyone with the link can join.",
+        pillBtn("Copy", async () => { const x = await groupAction(c.jid, { cmd: "group_invite", value: false }); if (x) copyText(x.link, "Link copied"); }, "ghost"),
+        admin ? pillBtn("Reset", async () => { if (!confirm("Revoke the old invite link and create a new one?")) return; const x = await groupAction(c.jid, { cmd: "group_invite", value: true }); if (x) copyText(x.link, "New link copied"); }, "ghost") : null)),
+      h("div", { class: "igap" }),
+      iCard(h("button", { type: "button", class: "irow-danger", onclick: async () => { if (confirm(`Leave "${nm}"?`) && await groupAction(c.jid, { cmd: "group_leave" }, "You left the group")) closeModal(); } }, "Leave group"))];
   }
-
-  const invite = iCard(
-    iRow(h("span", { class: "iname" }, "Invite link"), pillBtn("Copy", async () => { const x = await groupAction(c.jid, { cmd: "group_invite", value: false }); if (x) copyText(x.link, "Link copied"); }, "ghost"),
-      admin ? pillBtn("Reset", async () => { if (!confirm("Revoke the old invite link and create a new one?")) return; const x = await groupAction(c.jid, { cmd: "group_invite", value: true }); if (x) copyText(x.link, "New link copied"); }, "ghost") : null));
-  const leave = iCard(h("button", { type: "button", class: "irow-danger", onclick: async () => { if (confirm(`Leave "${r.name || display(c)}"?`) && await groupAction(c.jid, { cmd: "group_leave" }, "You left the group")) closeModal(); } }, "Leave group"));
-
-  openModal(hero, iHead("Info"), info, iHead("Settings"), settings, iHead(`Members \u00B7 ${r.members.length}`), ...memberCards, iHead("Invite"), invite, h("div", { class: "igap" }), leave);
-  $("mbox").className = "mbox wide ios";
-}$("ginfo").onclick = () => (current && current.jid.endsWith("@g.us") ? openGroupPanel() : openDmPanel());
+  openInfoPage(nm, TABS, tab, (id) => openGroupPanel(id, r), page);
+}
+$("ginfo").onclick = () => (current && current.jid.endsWith("@g.us") ? openGroupPanel() : openDmPanel());
 
 // ---- one-to-one chat settings ---------------------------------------------------
 
-async function openDmPanel() {
+async function openDmPanel(tab = "overview", cached) {
   const c = current;
   if (!c || c.jid.endsWith("@g.us")) return;
-  const r = await call({ cmd: "dm_info", chat: c.jid });
+  const r = cached || await call({ cmd: "dm_info", chat: c.jid });
   if (current !== c) return;
   if (!r.ok) return toast("Could not load this chat: " + r.error);
-  const reload = () => { if (current === c && !$("modal").hidden) openDmPanel(); };
+  const reload = () => { if (current === c && !$("modal").hidden) openDmPanel(tab); };
   const nm = r.name || c.name || (r.phone ? "+" + r.phone : c.jid.split("@")[0]);
-  const av = h("span", { class: "av hero" }); paintAvatar(av, { jid: c.jid, name: nm });
-  const hero = h("div", { class: "hero-wrap" }, av, h("h2", { class: "hero-name" }, nm), r.phone ? h("div", { class: "dim" }, "+" + r.phone) : null);
-  const dis = h("select", { class: "isel", onchange: async () => { if (await groupAction(c.jid, { cmd: "dm_disappearing", seconds: +dis.value }, "Saved")) reload(); } },
-    [[0, "Off"], [86400, "24 hours"], [604800, "7 days"], [7776000, "90 days"]].map(([v, t]) => h("option", { value: v, selected: v === r.disappearing }, t)));
-  const about = r.about ? [iHead("About"), iCard(iRow(h("span", { class: "iabout" }, r.about)))] : [];
-  const settings = iCard(iRow(h("span", { class: "stx" }, h("b", {}, "Disappearing messages"), h("small", {}, "Shows the timer last seen in this chat")), dis));
-  const block = iCard(h("button", { type: "button", class: r.blocked ? "irow-accent" : "irow-danger", onclick: async () => {
-    if (!r.blocked && !confirm(`Block ${nm}? They will not be able to message or call you.`)) return;
-    if (await groupAction(c.jid, { cmd: "dm_block", value: !r.blocked }, r.blocked ? "Unblocked" : "Blocked")) reload();
-  } }, r.blocked ? "Unblock" : "Block " + nm));
-  openModal(hero, ...about, iHead("Settings"), settings, h("div", { class: "igap" }), block);
-  $("mbox").className = "mbox wide ios";
-}
-// ---- new chat / contacts ------------------------------------------------------
+  const TABS = [["overview", "Overview"], ["settings", "Settings"], ["privacy", "Privacy"]];
+  let page = [];
+  if (tab === "overview") {
+    const av = h("span", { class: "av hero" }); paintAvatar(av, { jid: c.jid, name: nm });
+    page = [infoHero(av, nm, r.phone ? "+" + r.phone : "", []),
+      ...(r.about ? [infoSec("About"), iCard(iRow(h("span", { class: "iabout" }, r.about)))] : []),
+      infoSec("This chat"), chatActionsCard(c)];
+  } else if (tab === "settings") {
+    const dis = dropdown([[0, "Off"], [86400, "24 hours"], [604800, "7 days"], [7776000, "90 days"]], r.disappearing, async (v) => { if (await groupAction(c.jid, { cmd: "dm_disappearing", seconds: +v }, "Saved")) reload(); });
+    page = [infoSec("Messages"), iCard(iRow(h("span", { class: "stx" }, h("b", {}, "Disappearing messages"), h("small", {}, "Shows the timer last seen in this chat")), dis))];
+  } else {
+    page = [infoSec("Privacy"), iCard(h("button", { type: "button", class: r.blocked ? "irow-accent" : "irow-danger", onclick: async () => {
+      if (!r.blocked && !confirm(`Block ${nm}? They will not be able to message or call you.`)) return;
+      if (await groupAction(c.jid, { cmd: "dm_block", value: !r.blocked }, r.blocked ? "Unblocked" : "Blocked")) reload();
+    } }, r.blocked ? "Unblock " + nm : "Block " + nm)),
+      h("p", { class: "dim", style: "margin:10px 6px" }, r.blocked ? "They cannot message or call you." : "Blocking stops them from messaging or calling you.")];
+  }
+  openInfoPage(nm, TABS, tab, (id) => openDmPanel(id, r), page);
+}// ---- new chat / contacts ------------------------------------------------------
 
 async function openNewChat() {
   const q = h("input", { type: "text", placeholder: "Search contacts, or type a phone number with country code", autofocus: true });
@@ -2489,9 +2852,68 @@ function testNotification() {
   else window.__TAURI__.core.invoke("notify", { title: "WaChat", body: m.text, chat: "" }).catch((e) => toast("Could not show it: " + e));
 }
 
+// A dropdown that matches the app instead of the system look. Behaves like a <select>: .value, and onChange(value).
+let ddClose = null;
+function dropdown(options, value, onChange, { disabled = false } = {}) {
+  let cur = value;
+  const text = () => (options.find(([v]) => String(v) === String(cur)) || options[0] || ["", ""])[1];
+  const label = h("span", { class: "ddl" }, text());
+  const chev = h("span", { class: "ddc" });
+  chev.innerHTML = '<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>';
+  const btn = h("button", { type: "button", class: "dd", disabled, "aria-haspopup": "listbox", "aria-expanded": "false" }, label, chev);
+  Object.defineProperty(btn, "value", { get: () => cur, set: (v) => { cur = v; label.textContent = text(); } });
+  btn.choose = (v) => { cur = v; label.textContent = text(); return onChange(v); }; // what clicking an item does
+  let menu = null, offs = [];
+  const close = () => {
+    if (!menu) return;
+    const m = menu; menu = null;
+    offs.forEach((f) => f()); offs = [];
+    btn.setAttribute("aria-expanded", "false"); btn.classList.remove("open");
+    if (ddClose === close) ddClose = null;
+    m.classList.add("closing");
+    setTimeout(() => m.remove(), 120);
+  };
+  const open = () => {
+    if (ddClose) ddClose();
+    const r = btn.getBoundingClientRect();
+    const check = () => { const s = h("span", { class: "ddk" }); s.innerHTML = '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.5 5.5 10.5 11.5 3.5"/></svg>'; return s; };
+    menu = h("div", { class: "ddmenu", role: "listbox" }, options.map(([v, t]) => {
+      const on = String(v) === String(cur);
+      return h("button", { type: "button", class: "ddi" + (on ? " on" : ""), role: "option", "aria-selected": String(on),
+        onclick: () => { close(); btn.focus?.(); btn.choose(v); } }, h("span", {}, t), on ? check() : null);
+    }));
+    document.body.appendChild(menu);
+    menu.style.minWidth = Math.max(r.width, 160) + "px";
+    const mh = menu.offsetHeight, below = innerHeight - r.bottom - 14, above = r.top - 14, up = mh > below && above > below;
+    menu.style.maxHeight = Math.max(140, up ? above : below) + "px";
+    if (up) menu.style.bottom = innerHeight - r.top + 6 + "px"; else menu.style.top = r.bottom + 6 + "px";
+    menu.style.right = Math.max(10, innerWidth - r.right) + "px";
+    menu.classList.toggle("up", up);
+    btn.setAttribute("aria-expanded", "true"); btn.classList.add("open");
+    ddClose = close;
+    const items = () => [...menu.querySelectorAll(".ddi")];
+    (menu.querySelector(".ddi.on") || items()[0])?.focus?.();
+    const onDown = (e) => { if (menu && !menu.contains(e.target) && !btn.contains(e.target)) close(); };
+    const onKey = (e) => {
+      if (!menu) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); btn.focus?.(); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault(); e.stopPropagation();
+        const l = items(), i = l.indexOf(document.activeElement), n = e.key === "ArrowDown" ? (i + 1) % l.length : (i <= 0 ? l.length - 1 : i - 1);
+        l[n]?.focus();
+      } else if (e.key === "Tab") close();
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", close);
+    document.addEventListener("scroll", close, true);
+    offs = [() => document.removeEventListener("pointerdown", onDown, true), () => document.removeEventListener("keydown", onKey, true), () => window.removeEventListener("resize", close), () => document.removeEventListener("scroll", close, true)];
+  };
+  btn.onclick = () => (menu ? close() : open());
+  return btn;
+}
 function selectRow(title, sub, options, value, onChange) {
-  const sel = h("select", { class: "isel" }, options.map(([v, t]) => h("option", { value: v, selected: String(v) === String(value) }, t)));
-  sel.onchange = () => onChange(sel.value);
+  const sel = dropdown(options, value, onChange);
   return h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, title), sub ? h("small", {}, sub) : null), sel);
 }
 function sliderRow(title, sub, min, max, step, value, fmt, onChange) {
@@ -2518,7 +2940,7 @@ function settingsPage(tab) {
       const ref = switchRow("Refraction", "Bends what is behind the glass at its edges. Experimental, uses more GPU.", fx.refract, (v) => WaTheme.setFx("refract", v));
       const aur = switchRow("Animated background", "Slowly drifting colour glow behind the glass. Pauses when the window is unfocused.", fx.aurora, (v) => WaTheme.setFx("aurora", v));
       const glass = switchRow("Liquid glass", "Frosted translucent surfaces with a bright rim. Off by default to save GPU.", fx.glass, (v) => { WaTheme.setFx("glass", v); openSettings(); });
-      const fpsSel = h("select", { class: "isel", onchange: () => WaTheme.setFx("fps", +fpsSel.value) }, [[12, "Battery saver (12 fps)"], [24, "Smooth (24 fps)"], [60, "Full (60 fps)"]].map(([v, t]) => h("option", { value: v, selected: v === fx.fps }, t)));
+      const fpsSel = dropdown([[12, "Battery saver (12 fps)"], [24, "Smooth (24 fps)"], [60, "Full (60 fps)"]], fx.fps, (v) => WaTheme.setFx("fps", +v));
       const fpsRow = h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Background frame rate"), h("small", {}, "Lower = much less GPU. The drift is slow, so 12 looks the same")), fpsSel);
       const glassOpts = h("div", { class: fx.glass ? "gopts" : "gopts off" }, ref, aur, fpsRow, h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Blur strength"), h("small", {}, "Higher looks frostier and costs more")), blurVal), blur);
       return [sec("Theme"), cards, sec("Glass"), glass, glassOpts, sec("Chat background"), backgroundControls(),
@@ -2551,6 +2973,7 @@ function settingsPage(tab) {
       return [sec("Desktop notifications"),
         switchRow("Show notifications", "A popup for new messages while the app is hidden or in the background. Do not disturb is in the profile menu (your picture, top right).", prefs.notifs, (v) => setPref("notifs", v)),
         switchRow("Show message text", "Off: the popup only says \u201CNew message\u201D, with the chat name.", prefs.notifText, (v) => setPref("notifText", v)),
+        switchRow("Incoming call alerts", "A banner, a ringing sound and a popup when someone calls you. Calls are answered on your phone; here you can only decline them.", prefs.callAlerts, (v) => setPref("callAlerts", v)),
         sec("Popup style"),
         selectRow("Style", "WaChat popups have a reply box and match your theme. Windows notifications use the system look and its notification history.", [["custom", "WaChat popup"], ["windows", "Windows notification"]], prefs.notifStyle, (v) => { setPref("notifStyle", v); openSettings(); }),
         h("div", { class: prefs.notifStyle === "custom" ? "gopts" : "gopts off" },
@@ -2584,6 +3007,7 @@ function openSettings(tab) {
     h("button", { type: "button", class: "stab" + (id === settingsTab ? " on" : ""), role: "tab", onclick: () => openSettings(id) }, name)));
   openModal(h("h2", {}, "Settings"), bar, h("div", { class: "spage" }, settingsPage(settingsTab)));
   $("mbox").className = "mbox wide settings";
+  $("modal").classList.add("full"); // settings fill the window under the title bar
 }
 $("setbtn").onclick = openSettings;
 
@@ -2736,6 +3160,7 @@ function openMePanel() {
 $("tb-me").classList.toggle("dnd", !!prefs.dnd);
 
 const tbmenu = $("tbmenu");
+if (document.body && tbmenu.parentNode !== document.body) document.body.appendChild(tbmenu);
 $("tb-menu").onclick = (e) => { e.stopPropagation(); tbmenu.hidden = !tbmenu.hidden; };
 tbmenu.onclick = (e) => {
   const a = e.target.dataset?.a;
@@ -2769,7 +3194,7 @@ let sideOpen = true;
 function setSide(open) {
   sideOpen = open;
   document.documentElement.setAttribute?.("data-side", open ? "on" : "off");
-  $("tb-side").title = open ? "Hide chat list (Ctrl+B)" : "Show chat list (Ctrl+B)";
+  $("tb-side").title = open ? "Collapse chat list (Ctrl+B)" : "Expand chat list (Ctrl+B)";
   $("tb-side").classList.toggle("active", !open);
   try { localStorage.setItem("wachat-side", open ? "on" : "off"); } catch (_) { /* not persisted */ }
 }
@@ -2777,3 +3202,133 @@ $("tb-side").onclick = () => setSide(!sideOpen);
 document.addEventListener("keydown", (e) => { if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); $("tb-side").click(); } });
 setSide((localStorage.getItem?.("wachat-side") || "on") !== "off");
 paintFreak();
+
+// ---- archive and delete chats (this app only: your phone keeps every chat as it was) ----
+const BOX_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.6"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>';
+const BACK_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
+
+function archiveRow(arch) {
+  const d = document.createElement("div");
+  d.className = "chat archrow" + (showArchived ? " back" : "");
+  d.innerHTML = '<div class="av"></div><div class="ct"><div class="n"><span></span><span class="badge" hidden></span></div><div class="p"></div></div>';
+  d.firstChild.innerHTML = showArchived ? BACK_SVG : BOX_SVG;
+  d.querySelector(".n span").textContent = showArchived ? "Back to chats" : "Archived";
+  d.querySelector(".p").textContent = showArchived ? `${arch.length} archived` : `${arch.length} chat${arch.length === 1 ? "" : "s"}`;
+  d.title = showArchived ? "Back to your chats" : "Archived chats";
+  const n = arch.reduce((s, c) => s + c.unread, 0), b = d.querySelector(".badge");
+  if (n && !showArchived) { b.hidden = false; b.textContent = n; }
+  d.onclick = () => { showArchived = !showArchived; renderChats(); };
+  return d;
+}
+
+async function setArchived(c, on) {
+  const r = await call({ cmd: "archive_chat", chat: c.jid, value: on });
+  if (!r.ok) return toast("Could not " + (on ? "archive" : "unarchive") + ": " + r.error);
+  c.archived = on;
+  if (!on && showArchived && !chatsArchivedLeft()) showArchived = false;
+  if (on && current === c) goHome();
+  renderChats();
+  toast(on ? "Chat archived" : "Moved back to your chats");
+}
+const chatsArchivedLeft = () => [...chats.values()].some((c) => c.archived && c.ts > 0);
+
+function askDeleteChat(c) {
+  const go = async () => {
+    closeModal();
+    const r = await call({ cmd: "delete_chat", chat: c.jid });
+    if (!r.ok) return toast("Could not delete: " + r.error);
+    const wasOpen = current === c;
+    c.ts = 0; c.last = ""; c.unread = 0; c.archived = false;
+    if (wasOpen) goHome();
+    renderChats();
+    toast("Chat deleted from this app");
+  };
+  $("modal").classList.remove("full");
+  openModal(h("h2", {}, `Delete \u201C${display(c)}\u201D?`),
+    h("p", { class: "dim", style: "margin:0 0 12px" }, "This only removes the chat from WaChat. Your phone keeps the conversation, and the chat comes back here if they message you again."),
+    iCard(h("button", { type: "button", class: "irow-danger", onclick: go }, "Delete chat")),
+    h("div", { class: "igap" }),
+    iCard(h("button", { type: "button", class: "irow-accent", onclick: closeModal }, "Cancel")));
+  $("mbox").className = "mbox ios";
+}
+
+// Right-click a chat in the list.
+let chatMenuEl = null, chatMenuOffs = [];
+function closeChatMenu() {
+  if (!chatMenuEl) return;
+  chatMenuEl.remove(); chatMenuEl = null;
+  chatMenuOffs.forEach((f) => f()); chatMenuOffs = [];
+}
+function chatMenu(e, c) {
+  closeChatMenu();
+  const items = [];
+  if (c.unread) items.push(["Mark as read", () => { c.unread = 0; call({ cmd: "read", chat: c.jid }); renderChats(); }]);
+  items.push([c.archived ? "Unarchive" : "Archive", () => setArchived(c, !c.archived)]);
+  items.push(["Delete chat", () => askDeleteChat(c), "danger"]);
+  const menu = h("div", { class: "cmenu", role: "menu" }, items.map(([t, fn, kind]) =>
+    h("button", { type: "button", role: "menuitem", class: kind || "", onclick: () => { closeChatMenu(); fn(); } }, t)));
+  document.body.appendChild(menu);
+  chatMenuEl = menu;
+  const w = menu.offsetWidth || 190, hgt = menu.offsetHeight || 120;
+  menu.style.left = Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(e.clientY, innerHeight - hgt - 8)) + "px";
+  const off = (ev) => { if (!menu.contains(ev.target)) closeChatMenu(); };
+  const key = (ev) => { if (ev.key === "Escape") closeChatMenu(); };
+  document.addEventListener("pointerdown", off, true);
+  document.addEventListener("keydown", key, true);
+  window.addEventListener("blur", closeChatMenu);
+  chatMenuOffs = [() => document.removeEventListener("pointerdown", off, true), () => document.removeEventListener("keydown", key, true), () => window.removeEventListener("blur", closeChatMenu)];
+}
+
+// ---- incoming calls: WaChat cannot take the call (that needs audio and video), but it tells you and lets you decline ----
+const ringing = new Map(); // call id -> { el, ring, timer, name }
+function endRinging(id) {
+  const r = ringing.get(id);
+  if (!r) return null;
+  ringing.delete(id);
+  clearInterval(r.ring); clearTimeout(r.timer);
+  r.el.classList.add("out");
+  setTimeout(() => r.el.remove(), 220);
+  return r;
+}
+async function onCall(m) {
+  if (!prefs.callAlerts) return;
+  if (m.state !== "ring") {
+    const r = endRinging(m.id);
+    // it stopped without being answered or declined here: you missed it
+    if (r && m.reason !== "answered" && m.reason !== "rejected" && !r.declined) {
+      toast("Missed " + (r.video ? "video" : "voice") + " call from " + r.name);
+      if (!(await appActive())) notifyCall(m, "Missed " + (r.video ? "video" : "voice") + " call");
+    }
+    return;
+  }
+  if (ringing.has(m.id)) return;
+  const c = chatFor(m.chat);
+  if (m.name && !c.name) c.name = m.name;
+  const name = (m.group ? display(c) : m.name || display(c));
+  const kind = m.video ? "video" : "voice";
+  const av = h("span", { class: "av" }); paintAvatar(av, c);
+  const bar = h("div", { class: "callbar", role: "alert" }, av,
+    h("div", { class: "cbtx" }, h("b", {}, (m.group ? "Group " : "Incoming ") + kind + " call"), h("span", {}, name + " \u00B7 answer on your phone")),
+    h("button", { type: "button", class: "cbdecl", title: "Decline the call", onclick: async () => {
+      const r = ringing.get(m.id); if (r) r.declined = true;
+      endRinging(m.id);
+      const x = await call({ cmd: "reject_call", to: m.from, msg_id: m.id });
+      if (!x.ok) toast("Could not decline: " + x.error);
+    } }, "Decline"),
+    h("button", { type: "button", class: "cbx", title: "Dismiss", "aria-label": "Dismiss", onclick: () => endRinging(m.id) }, "\u2715"));
+  document.body.appendChild(bar);
+  const entry = { el: bar, name, video: !!m.video, declined: false };
+  if (!prefs.dnd && prefs.sfx) { Sfx.ring(prefs.sfxVol); entry.ring = setInterval(() => Sfx.ring(prefs.sfxVol), 2600); }
+  entry.timer = setTimeout(() => endRinging(m.id), 60000); // a call never rings longer than that
+  ringing.set(m.id, entry);
+  if (!prefs.dnd && !(await appActive())) notifyCall(m, "Incoming " + kind + " call");
+}
+function notifyCall(m, text) {
+  const c = chatFor(m.chat);
+  const note = { kind: "text", text, is_group: false };
+  try {
+    if (prefs.notifStyle === "custom") showToast(c, note, { noChat: true }).catch(() => {});
+    else window.__TAURI__.core.invoke("notify", { title: m.name || display(c), body: text, chat: c.jid }).catch(() => {});
+  } catch (_) { /* a missing popup must not break the call banner */ }
+}

@@ -312,9 +312,14 @@ func sendFileEx(ctx context.Context, to types.JID, path, caption string, gif boo
 
 // sendSticker uploads a WebP file and sends it as a sticker.
 func sendSticker(ctx context.Context, to types.JID, path string) (msgRow, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return msgRow{}, err
+	var data []byte
+	if path == "builtin:nuke" { // the sticker bundled in the program (see nuke.go)
+		data = nukeSticker
+	} else {
+		var err error
+		if data, err = os.ReadFile(path); err != nil {
+			return msgRow{}, err
+		}
 	}
 	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
 		return msgRow{}, errors.New("stickers must be WebP files")
@@ -333,7 +338,7 @@ func sendSticker(ctx context.Context, to types.JID, path string) (msgRow, error)
 
 func finishSend(ctx context.Context, to types.JID, msg *waE2E.Message, sub proto.Message, kind, caption string, meta mediaMeta, data []byte, _ string) (msgRow, error) {
 	t := time.Now()
-	resp, err := wa.SendMessage(ctx, to, msg)
+	resp, err := sendMsg(ctx, to, msg)
 	fmt.Fprintf(os.Stderr, "send %s: %d ms (err=%v)\n", kind, time.Since(t).Milliseconds(), err)
 	if err != nil {
 		return msgRow{}, err

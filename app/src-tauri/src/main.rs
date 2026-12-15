@@ -121,12 +121,15 @@ fn show_main(app: &AppHandle) {
 
 // ---- custom notification popup: a small transparent window in a screen corner ----
 
-/// Open a page of this project's GitHub repository in the default browser. Nothing else is allowed.
+/// Open a web link in the default browser. Only plain http(s) addresses are allowed, so a message can never
+/// make the app launch a file or another kind of link; the address is passed as one argument, not through a shell.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    const BASE: &str = "https://github.com/BibhasAdh/WaChat";
-    let ok = url == BASE
-        || (url.starts_with(&format!("{BASE}/")) && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '"'));
+    let lower = url.to_ascii_lowercase();
+    let ok = (lower.starts_with("http://") || lower.starts_with("https://"))
+        && url.len() <= 2048
+        && url.len() > 10
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
     if !ok {
         return Err("that link is not allowed".into());
     }

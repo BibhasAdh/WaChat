@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "WaChat",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "identifier": "dev.wachat.app",
   "build": {
     "frontendDist": "../ui"
@@ -22,7 +22,7 @@
     ],
     "security": {
       "assetProtocol": { "enable": true, "scope": ["$DATA/wachat/media/**", "$DATA/wachat/stickers/**", "$DATA/wachat/avatars/**"] },
-      "csp": "default-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost https://*.giphy.com; media-src 'self' blob: asset: http://asset.localhost; connect-src 'self' asset: http://asset.localhost ipc: http://ipc.localhost https://api.giphy.com https://api.github.com; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost https://*.giphy.com https://*.mzstatic.com https://i.scdn.co; media-src 'self' blob: asset: http://asset.localhost https://*.apple.com https://*.mzstatic.com https://p.scdn.co; connect-src 'self' asset: http://asset.localhost ipc: http://ipc.localhost https://api.giphy.com https://api.github.com https://itunes.apple.com; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

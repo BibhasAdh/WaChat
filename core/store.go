@@ -43,10 +43,13 @@ CREATE TABLE IF NOT EXISTS uploads(key TEXT PRIMARY KEY, resp TEXT NOT NULL, ts 
 	}
 	_, _ = db.Exec(`DELETE FROM uploads WHERE key NOT LIKE 'v2|%'`) // v1 entries lacked the media key
 	// Columns added after v0; ignore "duplicate column" on already-migrated databases.
-	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1"} {
+	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1", "edited INTEGER NOT NULL DEFAULT 0"} {
 		if _, e := db.Exec("ALTER TABLE messages ADD COLUMN " + col); e != nil && !strings.Contains(e.Error(), "duplicate column") {
 			return e
 		}
+	}
+	if _, e := db.Exec("ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"); e != nil && !strings.Contains(e.Error(), "duplicate column") {
+		return e
 	}
 	return nil
 }
@@ -81,6 +84,7 @@ type msgRow struct {
 	TS       int64  `json:"ts"`
 	Kind     string `json:"kind"`
 	Text     string `json:"text"`
+	Edited   bool   `json:"edited,omitempty"`
 
 	Media        *mediaMeta        `json:"media,omitempty"`
 	ThumbURI     string            `json:"thumb,omitempty"`
@@ -191,7 +195,7 @@ func markRead(jid string) {
 }
 
 func listChats() []map[string]any {
-	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread FROM chats WHERE last_ts>0 ORDER BY last_ts DESC LIMIT 500`)
+	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread,archived FROM chats WHERE last_ts>0 ORDER BY last_ts DESC LIMIT 500`)
 	if err != nil {
 		return nil
 	}
@@ -200,8 +204,9 @@ func listChats() []map[string]any {
 	for rows.Next() {
 		var jid, name, last string
 		var ts, unread int64
-		if rows.Scan(&jid, &name, &last, &ts, &unread) == nil {
-			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread})
+		var archived bool
+		if rows.Scan(&jid, &name, &last, &ts, &unread, &archived) == nil {
+			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread, "archived": archived})
 		}
 	}
 	return out
@@ -212,7 +217,7 @@ func listMessages(chat string, limit int, before int64) []msgRow {
 	if before == 0 {
 		before = 1 << 62
 	}
-	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,
+	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id),
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id AND r.type='read')
 FROM messages
@@ -226,7 +231,7 @@ WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit
 		var m msgRow
 		var meta, reply, mentions sql.NullString
 		var thumb []byte
-		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Delivered, &m.Read) == nil {
+		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Delivered, &m.Read) == nil {
 			if mentions.Valid {
 				_ = json.Unmarshal([]byte(mentions.String), &m.Mentions)
 			}
@@ -432,4 +437,22 @@ func oneTimeWord(m *mediaMeta) string {
 		return "photo or video" // the phone only told us that something one-time arrived
 	}
 	return "photo"
+}
+
+// archiveChat hides a chat from the main list (or brings it back). Local to this app: the phone is untouched.
+func archiveChat(jid string, on bool) {
+	_, _ = db.Exec(`UPDATE chats SET archived=? WHERE jid=?`, on, jid)
+}
+
+// deleteChatLocal removes a chat and its cached messages from this app only. Nothing is sent to WhatsApp, so the
+// phone keeps the conversation. The chat comes back by itself when a new message arrives.
+func deleteChatLocal(jid string) {
+	for _, q := range []string{
+		`DELETE FROM messages WHERE chat=?`,
+		`DELETE FROM receipts WHERE chat=?`,
+		`DELETE FROM transcripts WHERE chat=?`,
+	} {
+		_, _ = db.Exec(q, jid)
+	}
+	_, _ = db.Exec(`UPDATE chats SET last_text='', last_ts=0, unread=0, archived=0 WHERE jid=?`, jid)
 }

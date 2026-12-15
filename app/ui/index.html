@@ -61,7 +61,8 @@
         <section class="hpanel"><h3 id="hrecent-t">Recent chats</h3><div id="hrecent"></div></section>
         <section class="hpanel"><h3>Tips</h3><ul class="htips">
           <li><kbd>Ctrl</kbd><kbd>K</kbd> jump to search</li>
-          <li><b>Right-click</b> a message to reply, save or delete</li>
+          <li><b>Right-click</b> a message to reply, edit, save or delete</li>
+          <li><b>Right-click</b> a chat to archive or delete it from this app</li>
           <li>Tap the <b>sparkle</b> by the mic to pick a voice effect first</li>
           <li><b>Paste</b> or drag a picture into a chat to send it</li>
           <li>Scroll to the top of a chat to <b>load older messages</b> from your phone</li>
@@ -92,7 +93,7 @@
       <div id="fxrow" class="fxrow" role="group" aria-label="Voice effect"></div>
     </div>
     <div id="stickers" class="stickers" hidden>
-      <div class="ptabs" role="tablist"><button type="button" id="tabstk" class="on" role="tab">Stickers</button><button type="button" id="tabgif" role="tab">GIFs</button></div>
+      <div class="ptabs" role="tablist"><button type="button" id="tabstk" class="on" role="tab">Stickers</button><button type="button" id="tabgif" role="tab">GIFs</button><button type="button" id="tabmusic" role="tab">Music</button></div>
       <div id="stkpane" class="ppane">
         <div id="sgrid" class="sgrid"></div>
         <button type="button" id="sadd" title="Add WebP stickers">+ Add</button>
@@ -101,6 +102,11 @@
         <input id="gifq" type="search" placeholder="Search GIFs" autocomplete="off" spellcheck="false">
         <div id="gifgrid" class="gifgrid"></div>
         <div class="gifcredit">Powered by GIPHY</div>
+      </div>
+      <div id="musicpane" class="ppane" hidden>
+        <input id="songq" type="search" placeholder="Search songs or artists" autocomplete="off" spellcheck="false">
+        <button type="button" id="lucky" class="luckybtn"><span class="dice" aria-hidden="true">&#127922;</span> I&#8217;m feeling lucky</button>
+        <div id="songlist" class="songlist"></div>
       </div>
     </div>
     <div id="fxpop" class="fxpop" hidden></div>
