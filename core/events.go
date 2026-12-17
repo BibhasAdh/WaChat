@@ -250,6 +250,13 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"path": p})
+	case "communities":
+		list, err := listCommunities(ctx)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"communities": list})
 	case "stories":
 		reply(true, map[string]any{"groups": listStories(ctx)})
 	case "stats":
@@ -595,6 +602,9 @@ func resolveName(ctx context.Context, chat types.JID, pushName string, fromMe bo
 }
 
 func contactName(ctx context.Context, jid types.JID) string {
+	if wa == nil || wa.Store == nil {
+		return ""
+	}
 	try := func(j types.JID) string {
 		ci, err := wa.Store.Contacts.GetContact(ctx, j)
 		if err != nil || !ci.Found {

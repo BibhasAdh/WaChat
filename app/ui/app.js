@@ -406,17 +406,23 @@ function mavEl(m) {
 const senderKey = (m) => (m.from_me ? "me" : m.is_group ? userPart(m.sender) : m.chat);
 
 // Recompute which messages in indexes [from, to] show their avatar: only the last of each run.
+// Messages from one sender sent close together form a run: only its last message shows the avatar and the time.
+const RUN_GAP = 120; // seconds
 function fixRuns(from, to) {
   const box = $("msgs");
   for (let i = Math.max(0, from); i <= Math.min(curMsgs.length - 1, to); i++) {
     const m = curMsgs[i];
-    if (m.from_me) continue;
-    const mav = box.children[i]?.querySelector(":scope > .mav");
-    if (!mav) continue;
     const n = curMsgs[i + 1];
+    const end = !n || senderKey(n) !== senderKey(m) || n.ts - m.ts > RUN_GAP;
+    const el = box.children[i];
+    el?.classList?.toggle("tend", end);
+    if (m.from_me) continue;
+    const mav = el?.querySelector(":scope > .mav");
+    if (!mav) continue;
     mav.style.visibility = !n || senderKey(n) !== senderKey(m) ? "visible" : "hidden";
   }
 }
+const clockText = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 // ---- albums: photos sent in a burst by one person are shown as a single grid ----
 // Every message keeps its own element (the rest of the UI indexes #msgs.children by message), so the
@@ -462,6 +468,79 @@ function regroupAlbums() {
   }
 }
 
+function chatRow(c) {
+  const d = document.createElement("div");
+  d.className = "chat" + (c === current ? " sel" : "");
+  d.innerHTML = '<div class="av"></div><div class="ct"><div class="n"><span></span><span class="badge" hidden></span></div><div class="p"></div></div>';
+  d._chat = c;
+  paintAvatar(d.firstChild, c);
+  if (!avatarURL.has(c.jid)) chatLazy.observe(d);
+  d.querySelector(".n span").textContent = display(c);
+  d.title = display(c); // shows the name when the list is collapsed to avatars
+  const b = d.querySelector(".badge");
+  if (c.unread) { b.hidden = false; b.textContent = c.unread; }
+  const pEl = d.querySelector(".p"), tl = typingLabel(c);
+  pEl.textContent = tl || c.last;
+  if (tl) pEl.classList.add("typing");
+  d.onclick = () => openChat(c);
+  d.oncontextmenu = (e) => { e.preventDefault(); chatMenu(e, c); };
+  if (c.archived) d.classList.add("arch");
+  return d;
+}
+
+// ---- communities: the groups you have joined, arranged under the community they belong to ----
+let commView = false; // the chat list is showing communities
+let communities = null; // null until the first successful load
+let commError = "";
+async function loadCommunities() {
+  const r = await call({ cmd: "communities" });
+  if (r.ok) {
+    communities = r.communities || [];
+    commError = "";
+    for (const com of communities) for (const g of com.groups) { const c = chatFor(g.jid); if (g.name) c.name = g.name; }
+  } else commError = r.error || "not connected";
+  renderChats();
+}
+function setCommView(on) {
+  commView = on;
+  if (on) { showArchived = false; loadCommunities(); }
+  $("tab-chats").classList?.toggle("on", !on);
+  $("tab-comm").classList?.toggle("on", on);
+  renderChats();
+}
+function updateCommBadge() {
+  const b = $("commbadge");
+  if (!b) return;
+  let n = 0;
+  for (const com of communities || []) for (const g of com.groups) n += chats.get(g.jid)?.unread || 0;
+  b.hidden = !n; b.textContent = n || "";
+}
+function renderCommunities(frag, q) {
+  visible = [];
+  const note = (text) => { const d = document.createElement("div"); d.className = "cnote"; d.textContent = text; frag.appendChild(d); };
+  if (!communities) return note(commError ? "Could not load your communities. They will load once WaChat is connected." : "Loading communities\u2026");
+  if (!communities.length) return note("You are not in any community.");
+  for (const com of communities) {
+    const whole = !q || com.name.toLowerCase().includes(q); // a matching community name shows all its groups
+    const rows = com.groups.filter((g) => whole || (g.name || "").toLowerCase().includes(q));
+    if (!rows.length && !whole) continue;
+    const h = document.createElement("div");
+    h.className = "comhead"; h.textContent = com.name; h.title = com.name;
+    frag.appendChild(h);
+    if (!rows.length) note("No groups joined yet.");
+    for (const g of rows) {
+      const c = chatFor(g.jid);
+      visible.push(c);
+      const row = chatRow(c);
+      if (g.announce) { row.querySelector(".n span").textContent = "\uD83D\uDCE2 Announcements"; row.title = com.name + " announcements"; }
+      frag.appendChild(row);
+    }
+  }
+  if (q && !visible.length) note("No matching groups.");
+}
+$("tab-chats").onclick = () => setCommView(false);
+$("tab-comm").onclick = () => setCommView(true);
+
 let renderQueued = false;
 let lastUnread = -1;
 let visible = []; // chats currently listed (after search filtering)
@@ -480,26 +559,10 @@ function renderChats() {
     if (!arch.length && showArchived) showArchived = false;
     // Archived chats stay out of the main list (unless you search) and sit behind one "Archived" row.
     visible = (q ? listed : listed.filter((c) => (showArchived ? c.archived : !c.archived))).sort((a, b) => b.ts - a.ts);
-    if (!q && (arch.length || showArchived)) frag.appendChild(archiveRow(arch));
-    visible.forEach((c) => {
-      const d = document.createElement("div");
-      d.className = "chat" + (c === current ? " sel" : "");
-      d.innerHTML = '<div class="av"></div><div class="ct"><div class="n"><span></span><span class="badge" hidden></span></div><div class="p"></div></div>';
-      d._chat = c;
-      paintAvatar(d.firstChild, c);
-      if (!avatarURL.has(c.jid)) chatLazy.observe(d);
-      d.querySelector(".n span").textContent = display(c);
-      d.title = display(c); // shows the name when the list is collapsed to avatars
-      const b = d.querySelector(".badge");
-      if (c.unread) { b.hidden = false; b.textContent = c.unread; }
-      const pEl = d.querySelector(".p"), tl = typingLabel(c);
-      pEl.textContent = tl || c.last;
-      if (tl) pEl.classList.add("typing");
-      d.onclick = () => openChat(c);
-      d.oncontextmenu = (e) => { e.preventDefault(); chatMenu(e, c); };
-      if (c.archived) d.classList.add("arch");
-      frag.appendChild(d);
-    });
+    updateChatHead(arch, unread);
+    if (commView) renderCommunities(frag, q);
+    else for (const c of visible) frag.appendChild(chatRow(c));
+    updateCommBadge();
     $("chats").replaceChildren(frag);
     renderHome();
   });
@@ -862,6 +925,16 @@ function renderText(m, el) {
 }
 
 function msgEl(m) {
+  const d = buildMsgEl(m);
+  if (m.ts) {
+    const t = document.createElement("div");
+    t.className = "mtime"; t.textContent = clockText(m.ts);
+    t.title = new Date(m.ts * 1000).toLocaleString();
+    d.appendChild(t);
+  }
+  return d;
+}
+function buildMsgEl(m) {
   const d = document.createElement("div");
   d.className = "m" + (m.from_me ? " me" : "");
   if (m.id) d.dataset.id = m.id;
@@ -1555,6 +1628,7 @@ const listener = (e) => {
       for (const [jid, st] of avatarState) if (typeof st === "number") avatarState.delete(jid); // retry what failed while offline
       sendPresence();
       markCurrentRead(); // retry receipts that could not be sent while offline
+      loadCommunities();
       renderChats();
       break;
     case "avatar_changed": {
@@ -3207,19 +3281,27 @@ paintFreak();
 const BOX_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.6"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>';
 const BACK_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
 
-function archiveRow(arch) {
-  const d = document.createElement("div");
-  d.className = "chat archrow" + (showArchived ? " back" : "");
-  d.innerHTML = '<div class="av"></div><div class="ct"><div class="n"><span></span><span class="badge" hidden></span></div><div class="p"></div></div>';
-  d.firstChild.innerHTML = showArchived ? BACK_SVG : BOX_SVG;
-  d.querySelector(".n span").textContent = showArchived ? "Back to chats" : "Archived";
-  d.querySelector(".p").textContent = showArchived ? `${arch.length} archived` : `${arch.length} chat${arch.length === 1 ? "" : "s"}`;
-  d.title = showArchived ? "Back to your chats" : "Archived chats";
-  const n = arch.reduce((s, c) => s + c.unread, 0), b = d.querySelector(".badge");
-  if (n && !showArchived) { b.hidden = false; b.textContent = n; }
-  d.onclick = () => { showArchived = !showArchived; renderChats(); };
-  return d;
+// Two pills above the chat list: "Read all" and "Archived" (which turns into "Back" while you are inside it).
+function updateChatHead(arch, unread) {
+  const ra = $("readall"), ab = $("archbtn");
+  if (!ra || !ab) return;
+  ra.disabled = !unread;
+  ra.classList?.toggle("off", !unread);
+  const hasArch = !commView && (arch.length > 0 || showArchived);
+  ab.hidden = !hasArch;
+  ab.classList?.toggle("on", showArchived);
+  $("archlbl").textContent = showArchived ? "Back" : "Archived";
+  ab.title = showArchived ? "Back to your chats" : `Archived chats (${arch.length})`;
+  const n = showArchived ? 0 : arch.reduce((s, c) => s + c.unread, 0), b = $("archbadge");
+  b.hidden = !n; b.textContent = n || "";
 }
+function readAll() {
+  let any = false;
+  for (const c of chats.values()) if (c.unread) { c.unread = 0; any = true; call({ cmd: "read", chat: c.jid }); }
+  if (any) { renderChats(); toast("All chats marked as read"); }
+}
+$("readall").onclick = readAll;
+$("archbtn").onclick = () => { showArchived = !showArchived; renderChats(); };
 
 async function setArchived(c, on) {
   const r = await call({ cmd: "archive_chat", chat: c.jid, value: on });

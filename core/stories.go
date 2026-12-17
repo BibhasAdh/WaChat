@@ -43,11 +43,10 @@ type storyGroup struct {
 func listStories(ctx context.Context) []storyGroup {
 	cutoff := time.Now().Add(-storyTTL).Unix()
 	_, _ = db.Exec(`DELETE FROM messages WHERE chat=? AND ts<?`, statusChat, cutoff-3600)
-	rows := listMessages(statusChat, 1000, math.MaxInt64) // newest first
+	rows := listMessages(statusChat, 1000, math.MaxInt64) // oldest first
 	by := map[string]*storyGroup{}
 	var order []string
-	for i := len(rows) - 1; i >= 0; i-- { // oldest first inside a group
-		m := rows[i]
+	for _, m := range rows { // a person's stories play in the order they were posted
 		if m.TS < cutoff {
 			continue
 		}

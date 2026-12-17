@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestHistoryIsStoredQuietly(t *testing.T) {
 	openTestDB(t)
@@ -47,5 +52,30 @@ func TestStoriesAreNotChats(t *testing.T) {
 	}
 	if got := listMessages(statusChat, 10, 1<<62); len(got) != 1 || got[0].Sender != "111@s.whatsapp.net" {
 		t.Fatalf("story not readable back: %+v", got)
+	}
+}
+
+func TestStoriesPlayOldestFirst(t *testing.T) {
+	openTestDB(t)
+	now := time.Now().Unix()
+	for _, s := range []struct {
+		id  string
+		age int64
+	}{{"middle", 200}, {"newest", 100}, {"oldest", 300}} {
+		m := msgRow{ID: s.id, Chat: statusChat, Sender: "111@s.whatsapp.net", TS: now - s.age, Kind: "text", Text: s.id}
+		if _, err := saveMessageAs(m, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups := listStories(context.Background())
+	if len(groups) != 1 {
+		t.Fatalf("want one person, got %+v", groups)
+	}
+	var ids []string
+	for _, m := range groups[0].Items {
+		ids = append(ids, m.ID)
+	}
+	if got := strings.Join(ids, ","); got != "oldest,middle,newest" {
+		t.Fatalf("story order: %s", got)
 	}
 }
