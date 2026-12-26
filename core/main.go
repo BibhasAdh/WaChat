@@ -58,6 +58,7 @@ type command struct {
 	JIDs      []string `json:"jids"`
 	Seconds   int      `json:"seconds"`
 	Query     string   `json:"query"`
+	Options   []string `json:"options"`
 }
 
 func main() {

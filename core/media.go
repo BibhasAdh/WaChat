@@ -337,6 +337,13 @@ func sendSticker(ctx context.Context, to types.JID, path string) (msgRow, error)
 }
 
 func finishSend(ctx context.Context, to types.JID, msg *waE2E.Message, sub proto.Message, kind, caption string, meta mediaMeta, data []byte, _ string) (msgRow, error) {
+	var quote *replyInfo
+	if id := replyFrom(ctx); id != "" {
+		ci := &waE2E.ContextInfo{}
+		if quote = addQuote(ctx, ci, to, id); quote != nil {
+			setContext(msg, ci)
+		}
+	}
 	t := time.Now()
 	resp, err := sendMsg(ctx, to, msg)
 	fmt.Fprintf(os.Stderr, "send %s: %d ms (err=%v)\n", kind, time.Since(t).Milliseconds(), err)
@@ -349,7 +356,7 @@ func finishSend(ctx context.Context, to types.JID, msg *waE2E.Message, sub proto
 		self = wa.Store.ID.String()
 	}
 	m := msgRow{ID: resp.ID, Chat: to.String(), Sender: self, FromMe: true, IsGroup: to.Server == types.GroupServer,
-		TS: resp.Timestamp.Unix(), Kind: kind, Text: caption, Media: &meta, raw: raw}
+		TS: resp.Timestamp.Unix(), Kind: kind, Text: caption, Media: &meta, Reply: quote, raw: raw}
 	if _, err := saveMessage(m); err != nil {
 		return m, err
 	}

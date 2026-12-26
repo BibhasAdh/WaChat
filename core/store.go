@@ -37,13 +37,24 @@ CREATE TABLE IF NOT EXISTS avatars(
   jid TEXT PRIMARY KEY, pic_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transcripts(chat TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(chat,id));
-CREATE TABLE IF NOT EXISTS uploads(key TEXT PRIMARY KEY, resp TEXT NOT NULL, ts INTEGER NOT NULL);`)
+CREATE TABLE IF NOT EXISTS uploads(key TEXT PRIMARY KEY, resp TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reactions(
+  chat TEXT NOT NULL, msg_id TEXT NOT NULL, user TEXT NOT NULL, emoji TEXT NOT NULL, ts INTEGER NOT NULL,
+  PRIMARY KEY(chat, msg_id, user));
+CREATE TABLE IF NOT EXISTS poll_votes(
+  chat TEXT NOT NULL, poll_id TEXT NOT NULL, voter TEXT NOT NULL, options TEXT NOT NULL, ts INTEGER NOT NULL,
+  PRIMARY KEY(chat, poll_id, voter));
+CREATE TABLE IF NOT EXISTS channels(
+  jid TEXT PRIMARY KEY, name TEXT NOT NULL, descr TEXT NOT NULL, subs INTEGER NOT NULL, verified INTEGER NOT NULL,
+  muted INTEGER NOT NULL, admin INTEGER NOT NULL, invite TEXT NOT NULL, reactions INTEGER NOT NULL,
+  synced_to INTEGER NOT NULL DEFAULT 0);`)
 	if err != nil {
 		return err
 	}
 	_, _ = db.Exec(`DELETE FROM uploads WHERE key NOT LIKE 'v2|%'`) // v1 entries lacked the media key
 	// Columns added after v0; ignore "duplicate column" on already-migrated databases.
-	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1", "edited INTEGER NOT NULL DEFAULT 0"} {
+	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1", "edited INTEGER NOT NULL DEFAULT 0",
+		"server_id INTEGER NOT NULL DEFAULT 0", "views INTEGER NOT NULL DEFAULT 0", "rx_counts TEXT"} { // the last three: channel posts
 		if _, e := db.Exec("ALTER TABLE messages ADD COLUMN " + col); e != nil && !strings.Contains(e.Error(), "duplicate column") {
 			return e
 		}
@@ -72,6 +83,9 @@ type mediaMeta struct {
 	Gif  bool   `json:"gif,omitempty"` // a video sent as a looping GIF
 	Dur  int    `json:"dur,omitempty"`
 	Size uint64 `json:"size,omitempty"`
+
+	Options []string `json:"options,omitempty"` // a poll's choices
+	Multi   bool     `json:"multi,omitempty"`   // a poll that allows more than one choice
 }
 
 type msgRow struct {
@@ -94,6 +108,11 @@ type msgRow struct {
 	Delivered    int               `json:"dlv,omitempty"`           // people the message reached (includes those who read it)
 	Read         int               `json:"rd,omitempty"`            // people who read it
 	Transcript   string            `json:"tr,omitempty"`            // speech-to-text of a voice message, if one was made
+	Reactions    map[string]string `json:"reactions,omitempty"`     // who reacted -> emoji ("me" is us)
+	Votes        map[string][]int  `json:"votes,omitempty"`         // a poll: who voted -> chosen option numbers
+	ServerID     int               `json:"-"`                       // channel posts: the id WhatsApp counts them by
+	Views        int               `json:"views,omitempty"`         // channel posts: how many people saw it
+	RxCounts     map[string]int    `json:"rx_counts,omitempty"`     // channel posts: emoji -> how many used it
 	thumb        []byte            // inline JPEG preview, sent to the UI as a data URI
 	raw          []byte            // marshaled WhatsApp media message, needed to download later
 }
@@ -115,6 +134,8 @@ func preview(m msgRow) string {
 		return "[one-time " + oneTimeWord(m.Media) + "]"
 	case "document":
 		return "[file]"
+	case "poll":
+		return "\U0001F4CA Poll"
 	}
 	return ""
 }
@@ -144,8 +165,8 @@ func saveMessageAs(m msgRow, live bool) (bool, error) {
 		b, _ := json.Marshal(m.Mentions)
 		mentions = string(b)
 	}
-	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen)
+	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen,server_id,views,rx_counts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen, m.ServerID, m.Views, rxJSON(m.RxCounts))
 	if err != nil {
 		return false, err
 	}
@@ -217,7 +238,7 @@ func listMessages(chat string, limit int, before int64) []msgRow {
 	if before == 0 {
 		before = 1 << 62
 	}
-	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,
+	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,views,rx_counts,
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id),
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id AND r.type='read')
 FROM messages
@@ -229,9 +250,12 @@ WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit
 	out := []msgRow{}
 	for rows.Next() {
 		var m msgRow
-		var meta, reply, mentions sql.NullString
+		var meta, reply, mentions, rx sql.NullString
 		var thumb []byte
-		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Delivered, &m.Read) == nil {
+		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Views, &rx, &m.Delivered, &m.Read) == nil {
+			if rx.Valid {
+				_ = json.Unmarshal([]byte(rx.String), &m.RxCounts)
+			}
 			if mentions.Valid {
 				_ = json.Unmarshal([]byte(mentions.String), &m.Mentions)
 			}
@@ -253,6 +277,7 @@ WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
+	attachSocial(chat, out)
 	return out
 }
 

@@ -36,7 +36,7 @@ function toast(text) {
 
 const LABELS = { sticker: "[sticker]", image: "[image]", video: "[video]", audio: "[voice message]", document: "[file]" };
 const onceWord = (m) => { const mt = m.media?.mime || ""; return /^video\//.test(mt) ? "video" : /^audio\//.test(mt) ? "voice message" : mt ? "photo" : "photo or video"; };
-const label = (m) => (m.text ? mentionText(m) : m.kind === "viewonce" ? `[one-time ${onceWord(m)}]` : LABELS[m.kind] || "");
+const label = (m) => (m.kind === "poll" ? "\u{1F4CA} " + (m.text || "Poll") : m.text ? mentionText(m) : m.kind === "viewonce" ? `[one-time ${onceWord(m)}]` : LABELS[m.kind] || "");
 
 // ---- seen indicators ------------------------------------------------------
 
@@ -160,7 +160,10 @@ function addReplyBtn(d, m) {
   };
   const box = document.createElement("div");
   box.className = "mact";
-  const btns = [mk("a-reply", "Reply", "\u21A9", () => setReply(m))];
+  const post = isChannel(m.chat); // channel posts cannot be replied to, and some channels switch reactions off
+  const btns = [];
+  if (!post) btns.push(mk("a-reply", "Reply", "\u21A9", () => setReply(m)));
+  if (!post || channelOf(m.chat)?.reactions) btns.push(mk("a-react", "React", "\u{1F600}", () => openReactPicker(m, d)));
   if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "\u2B07", () => saveMedia(m)));
   if (m.kind === "image" || (m.kind === "video" && m.media?.gif)) btns.push(mk("a-stk", "Save as sticker", "\u2726", () => makeSticker(m)));
   if (canEdit(m)) btns.push(mk("a-edit", "Edit", "\u270E", () => startEdit(m)));
@@ -276,6 +279,14 @@ function setReply(m) {
   $("input").focus();
 }
 
+// Takes the message being replied to (if any) for a send: { reply_id } for the core and { reply } for the
+// optimistic copy. Clears the reply bar, since the reply is now spoken for.
+function takeReply() {
+  if (!replyTo || editing) return {};
+  const q = replyTo;
+  clearReply();
+  return { reply_id: q.id, reply: { id: q.id, sender: q.from_me ? [...selfUsers][0] || "" : q.sender, kind: q.kind, text: q.text } };
+}
 function clearReply() { replyTo = null; editing = null; $("replybar").classList.remove("editing"); $("replybar").hidden = true; }
 $("rclose").onclick = () => { if (editing) { $("input").value = ""; autosize(); } clearReply(); };
 
@@ -501,11 +512,14 @@ async function loadCommunities() {
   } else commError = r.error || "not connected";
   renderChats();
 }
-function setCommView(on) {
-  commView = on;
-  if (on) { showArchived = false; loadCommunities(); }
-  $("tab-chats").classList?.toggle("on", !on);
-  $("tab-comm").classList?.toggle("on", on);
+function setListView(v) { // "chats", "comm" or "chan"
+  commView = v === "comm"; chanView = v === "chan";
+  if (v !== "chats") showArchived = false;
+  if (commView) loadCommunities();
+  if (chanView) loadChannels(true);
+  $("tab-chats").classList?.toggle("on", v === "chats");
+  $("tab-comm").classList?.toggle("on", commView);
+  $("tab-chan").classList?.toggle("on", chanView);
   renderChats();
 }
 function updateCommBadge() {
@@ -538,8 +552,153 @@ function renderCommunities(frag, q) {
   }
   if (q && !visible.length) note("No matching groups.");
 }
-$("tab-chats").onclick = () => setCommView(false);
-$("tab-comm").onclick = () => setCommView(true);
+$("tab-chats").onclick = () => setListView("chats");
+$("tab-comm").onclick = () => setListView("comm");
+$("tab-chan").onclick = () => setListView("chan");
+
+// ---- channels: public feeds you follow. They have their own tab and never mix with your chats ----
+const isChannel = (jid) => (jid || "").endsWith("@newsletter");
+let chanView = false;   // the chat list is showing channels
+let channels = null;    // null until the first successful load
+let chanError = "";
+const channelOf = (jid) => channels?.find((x) => x.jid === jid);
+const channelUnread = () => (channels || []).reduce((n, x) => n + (chats.get(x.jid)?.unread || 0), 0);
+const fmtCount = (n) => new Intl.NumberFormat([], { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
+const followers = (n) => `${fmtCount(n)} follower${n === 1 ? "" : "s"}`;
+
+async function loadChannels(refresh) {
+  const r = await call({ cmd: "channels", value: !!refresh });
+  if (r.ok) {
+    if (r.channels.length || refresh || channels) channels = r.channels; // an empty cache is not yet "you follow none"
+    chanError = "";
+    for (const x of r.channels) chatFor(x.jid).name = x.name;
+  } else chanError = r.error || "not connected";
+  if (current && isChannel(current.jid)) paintComposer();
+  renderChats();
+}
+
+function updateChanBadge() {
+  const n = channelUnread(), b = $("chanbadge");
+  b.hidden = !n; b.textContent = n > 99 ? "99+" : n || "";
+}
+
+function renderChannels(frag, q) {
+  visible = [];
+  const note = (text) => frag.appendChild(h("div", { class: "cnote" }, text));
+  frag.appendChild(h("button", { type: "button", class: "cpill chanadd", title: "Follow a channel", onclick: openFollowChannel }, "+ Follow a channel"));
+  if (!channels) return note(chanError ? "Could not load your channels: " + chanError : "Loading channels\u2026");
+  if (!channels.length) return note("You do not follow any channels yet.");
+  const rows = channels.filter((x) => !q || x.name.toLowerCase().includes(q)).map((x) => [x, chatFor(x.jid)]).sort((a, b) => b[1].ts - a[1].ts);
+  for (const [x, c] of rows) {
+    visible.push(c);
+    const row = chatRow(c);
+    if (x.verified) row.querySelector(".n span").append(h("i", { class: "vtick", title: "Verified" }, "\u2713"));
+    if (!c.last) row.querySelector(".p").textContent = followers(x.subs);
+    frag.appendChild(row);
+  }
+  if (!rows.length) note("No matching channels.");
+}
+
+// Channels you do not run are read-only: a bar with the mute switch takes the place of the message box.
+function paintComposer() {
+  const x = current && isChannel(current.jid) ? channelOf(current.jid) : null;
+  const chan = !!current && isChannel(current.jid), locked = chan && !x?.admin;
+  $("composer").hidden = locked;
+  $("chanbar").hidden = !locked;
+  $("nukebtn").hidden = chan;
+  $("input").disabled = !current || locked;
+  for (const id of ["attach", "sbtn", "mic"]) $(id).disabled = !current || chan;
+  $("chanmute").hidden = !x;
+  $("chanmute").textContent = x?.muted ? "Unmute" : "Mute";
+}
+
+let liveTimer = 0;
+// Fetch what the channel posted since last time, then keep view and reaction counts live while it is open.
+async function openChannel(c) {
+  clearTimeout(liveTimer);
+  const r = await call({ cmd: "channel_open", chat: c.jid });
+  if (current !== c) return;
+  if (!r.ok) { if (!curMsgs.length) toast("Could not load the channel: " + r.error); return; }
+  if (r.added) { await paintMessages(c); await loadChats(); } // the list preview moves on too
+  if (current !== c) return;
+  markCurrentRead();
+  if (r.live > 0) liveTimer = setTimeout(() => { if (current === c) openChannel(c); }, Math.max(30, r.live - 5) * 1000);
+}
+
+function onChannelStats(ev) {
+  if (!current || ev.chat !== current.jid) return;
+  for (const it of ev.items) {
+    const m = curMsgs.find((y) => y.id === it.id);
+    if (!m) continue;
+    m.views = Math.max(m.views || 0, it.views || 0);
+    if (it.rx_counts) m.rx_counts = it.rx_counts;
+    const t = $("msgs").children[curMsgs.indexOf(m)]?.querySelector(":scope > .mtime");
+    if (t) t.textContent = timeText(m);
+    repaintSocial(m);
+  }
+}
+
+async function setChannelMuted(jid, on) {
+  const r = await call({ cmd: "channel_mute", chat: jid, value: on });
+  if (!r.ok) { toast("Could not " + (on ? "mute" : "unmute") + ": " + r.error); return false; }
+  const x = channelOf(jid);
+  if (x) x.muted = on;
+  paintComposer();
+  toast(on ? "Channel muted" : "You will be notified of new posts");
+  return true;
+}
+$("chanmute").onclick = () => { const x = current && channelOf(current.jid); if (x) setChannelMuted(x.jid, !x.muted); };
+
+async function unfollowChannel(jid) {
+  if (!confirm(`Unfollow "${display(chatFor(jid))}"?`)) return;
+  const r = await call({ cmd: "channel_follow", chat: jid, value: false });
+  if (!r.ok) return toast("Could not unfollow: " + r.error);
+  closeModal();
+  if (current?.jid === jid) goHome();
+  chats.delete(jid);
+  toast("Channel unfollowed");
+  loadChannels();
+}
+
+function openChannelPanel() {
+  const c = current, x = c && channelOf(c.jid);
+  if (!x) return toast("This channel is not in your list yet");
+  const av = h("span", { class: "av hero" }); paintAvatar(av, c);
+  const link = "https://whatsapp.com/channel/" + x.invite;
+  openInfoPage(x.name, [["overview", "Overview"]], "overview", () => {}, [
+    infoHero(av, x.name, `${x.verified ? "Verified channel" : "Channel"} \u00B7 ${followers(x.subs)}`, []),
+    ...(x.desc ? [infoSec("About"), iCard(iRow(h("span", { class: "iabout" }, x.desc)))] : []),
+    infoSec("This channel"), iCard(
+      switchRow("Mute", "No sound or popup for new posts", x.muted, (v) => setChannelMuted(x.jid, v)),
+      x.invite ? actRow("Channel link", "Anyone with the link can follow.", pillBtn("Copy", () => copyText(link, "Link copied"), "ghost")) : null,
+      h("button", { type: "button", class: "irow-danger", onclick: () => unfollowChannel(x.jid) }, "Unfollow channel"))]);
+}
+
+function openFollowChannel() {
+  const q = h("input", { type: "text", placeholder: "Paste a channel link (whatsapp.com/channel/\u2026)" });
+  const res = h("div", { class: "mlist" });
+  const find = async () => {
+    if (!q.value.trim()) return;
+    res.replaceChildren(h("div", { class: "cnote" }, "Looking it up\u2026"));
+    const r = await call({ cmd: "channel_lookup", query: q.value });
+    if (!r.ok) return res.replaceChildren(h("div", { class: "cnote" }, "Could not find it: " + r.error));
+    const x = r.channel;
+    const open = () => { closeModal(); openChat(chatFor(x.jid)); };
+    const btn = h("button", { type: "button", class: "psend", onclick: async () => {
+      if (r.following) return open();
+      btn.disabled = true;
+      const f = await call({ cmd: "channel_follow", chat: x.jid, value: true });
+      btn.disabled = false;
+      if (!f.ok) return toast("Could not follow: " + f.error);
+      await loadChannels();
+      open();
+    } }, r.following ? "Open channel" : "Follow");
+    res.replaceChildren(h("div", { class: "chanfound" }, h("b", {}, x.name + (x.verified ? " \u2713" : "")), h("small", {}, followers(x.subs)), x.desc ? h("p", {}, x.desc) : null), btn);
+  };
+  q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } };
+  openModal(h("h2", {}, "Follow a channel"), q, h("button", { type: "button", class: "padd", onclick: find }, "Find channel"), res);
+  q.focus();
+}
 
 let renderQueued = false;
 let lastUnread = -1;
@@ -552,17 +711,19 @@ function renderChats() {
     const frag = document.createDocumentFragment();
     const q = $("search").value.trim().toLowerCase();
     let unread = 0;
-    for (const c of chats.values()) unread += c.unread;
+    for (const c of chats.values()) if (!isChannel(c.jid)) unread += c.unread;
     if (unread !== lastUnread) { lastUnread = unread; invoke("set_unread", { count: unread }); }
-    const listed = [...chats.values()].filter((c) => (c.ts > 0 || c === current) && (!q || display(c).toLowerCase().includes(q)));
+    const listed = [...chats.values()].filter((c) => !isChannel(c.jid) && (c.ts > 0 || c === current) && (!q || display(c).toLowerCase().includes(q)));
     const arch = listed.filter((c) => c.archived && c.ts > 0);
     if (!arch.length && showArchived) showArchived = false;
     // Archived chats stay out of the main list (unless you search) and sit behind one "Archived" row.
     visible = (q ? listed : listed.filter((c) => (showArchived ? c.archived : !c.archived))).sort((a, b) => b.ts - a.ts);
-    updateChatHead(arch, unread);
-    if (commView) renderCommunities(frag, q);
+    updateChatHead(arch, chanView ? channelUnread() : unread);
+    if (chanView) renderChannels(frag, q);
+    else if (commView) renderCommunities(frag, q);
     else for (const c of visible) frag.appendChild(chatRow(c));
     updateCommBadge();
+    updateChanBadge();
     $("chats").replaceChildren(frag);
     renderHome();
   });
@@ -924,11 +1085,14 @@ function renderText(m, el) {
   el.replaceChildren(frag);
 }
 
+const timeText = (m) => (m.views ? `${fmtCount(m.views)} view${m.views === 1 ? "" : "s"} \u00B7 ` : "") + clockText(m.ts);
 function msgEl(m) {
   const d = buildMsgEl(m);
+  const rx = rxEl(m);
+  if (rx) d.appendChild(rx);
   if (m.ts) {
     const t = document.createElement("div");
-    t.className = "mtime"; t.textContent = clockText(m.ts);
+    t.className = "mtime"; t.textContent = timeText(m);
     t.title = new Date(m.ts * 1000).toLocaleString();
     d.appendChild(t);
   }
@@ -951,6 +1115,7 @@ function buildMsgEl(m) {
   switch (m.kind) {
     case "sticker": renderSticker(m, d); addReplyBtn(d, m); return d;
     case "viewonce": renderOnce(m, d); return d;
+    case "poll": d.classList.add("pollmsg"); d.appendChild(pollEl(m)); addReplyBtn(d, m); return d;
     case "image": renderImage(m, d); break;
     case "video": renderVideo(m, d); break;
     case "audio": renderAudio(m, d); break;
@@ -1157,14 +1322,14 @@ function renderHome() {
   conn.textContent = online ? "Online" : "Offline";
   conn.className = "pill " + (online ? "on" : "off");
   let unread = 0, total = 0;
-  for (const c of chats.values()) { unread += c.unread; if (c.ts > 0) total++; }
+  for (const c of chats.values()) { if (isChannel(c.jid)) continue; unread += c.unread; if (c.ts > 0) total++; }
   $("hs-unread").textContent = unread;
   $("hs-chats").textContent = total;
   if (homeStats) {
     $("hs-today").textContent = homeStats.today;
     $("hs-media").textContent = fmtBytes(homeStats.media_bytes);
   }
-  const all = [...chats.values()].filter((c) => c.ts > 0 && !c.archived).sort((a, b) => b.ts - a.ts);
+  const all = [...chats.values()].filter((c) => c.ts > 0 && !c.archived && !isChannel(c.jid)).sort((a, b) => b.ts - a.ts);
   const unreadChats = all.filter((c) => c.unread);
   const list = (unreadChats.length ? unreadChats : all).slice(0, 6);
   $("hrecent-t").textContent = unreadChats.length ? "Waiting for you" : "Recent chats";
@@ -1185,7 +1350,7 @@ async function refreshHomeStats() {
 
 function goHome() {
   navNote({ t: "home" });
-  if (current) { cancelRecording(); closeModal(); clearReply(); closeMentions(); stopTyping(); clearPaste(); }
+  if (current) { closeChatSearch(); cancelRecording(); closeModal(); clearReply(); closeMentions(); stopTyping(); clearPaste(); }
   current = null; curMsgs = [];
   $("main").classList.add("nochat");
   paintFreak();
@@ -1200,20 +1365,25 @@ setInterval(() => { if ($("main").classList.contains("nochat") && !document.hidd
 async function openChat(c) {
   navNote({ t: "chat", jid: c.jid });
   $("main").classList.remove("nochat");
-  if (current !== c) { cancelRecording(); closeModal(); clearReply(); closeMentions(); mentionPicks = []; avatarEls.clear(); stopTyping(); clearPaste(); }
+  if (current !== c) { closeChatSearch(); cancelRecording(); closeModal(); clearReply(); closeMentions(); mentionPicks = []; avatarEls.clear(); stopTyping(); clearPaste(); }
   current = c;
   if (c.unread) { c.unread = 0; call({ cmd: "read", chat: c.jid }); }
   $("title").textContent = display(c);
   paintFreak();
   updateTypingBar();
-  if (!c.jid.endsWith("@g.us")) call({ cmd: "subscribe", chat: c.jid }); // lets WhatsApp deliver this contact's typing state
+  if (!c.jid.endsWith("@g.us") && !isChannel(c.jid)) call({ cmd: "subscribe", chat: c.jid }); // lets WhatsApp deliver this contact's typing state
   requestAvatar(c);
   paintHeader();
-  for (const id of ["input", "attach", "sbtn", "mic"]) $(id).disabled = false;
+  paintComposer();
   $("ginfo").hidden = false;
-  $("ginfo").title = c.jid.endsWith("@g.us") ? "Group settings" : "Chat settings";
+  $("ginfo").title = c.jid.endsWith("@g.us") ? "Group settings" : isChannel(c.jid) ? "Channel info" : "Chat settings";
   $("input").focus();
   renderChats();
+  await paintMessages(c);
+  if (isChannel(c.jid) && current === c) openChannel(c);
+}
+
+async function paintMessages(c) {
   const r = await call({ cmd: "messages", chat: c.jid, limit: 100 });
   if (current !== c) return; // user switched away meanwhile
   curMsgs = r.messages || [];
@@ -1250,7 +1420,7 @@ function updateOlder() {
   if (!show) return;
   const busy = olderBusy === current.jid;
   b.disabled = busy;
-  b.textContent = busy ? "Asking your phone\u2026" : "\u2B06 Load older messages from phone";
+  b.textContent = isChannel(current.jid) ? (busy ? "Loading\u2026" : "\u2B06 Load older posts") : busy ? "Asking your phone\u2026" : "\u2B06 Load older messages from phone";
 }
 
 async function loadOlderCached() {
@@ -1277,7 +1447,8 @@ async function askPhoneForOlder() {
   if (!c || olderBusy) return;
   olderBusy = c.jid; updateOlder();
   const r = await call({ cmd: "load_older", chat: c.jid });
-  if (!r.ok) { olderBusy = null; updateOlder(); return toast("Could not ask the phone: " + r.error); }
+  if (!r.ok) { olderBusy = null; updateOlder(); return toast((isChannel(c.jid) ? "Could not load older posts: " : "Could not ask the phone: ") + r.error); }
+  if (isChannel(c.jid)) return; // the posts arrived before this reply did
   clearTimeout(olderTimer);
   olderTimer = setTimeout(() => {
     if (olderBusy !== c.jid) return;
@@ -1345,7 +1516,8 @@ function onMessage(m) {
     if (atBottom || m.from_me) stickBottom();
     if (!m.from_me) { if (viewing()) call({ cmd: "read", chat: c.jid }); else c.unread++; }
   } else if (!m.from_me) c.unread++;
-  if (!m.from_me && !m.pending && !c.archived && !prefs.dnd && m.ts >= Date.now() / 1000 - 60) playSfx("recv"); // not for backlog, nor for archived chats
+  const quiet = isChannel(m.chat) && channelOf(m.chat)?.muted !== false;
+  if (!m.from_me && !m.pending && !c.archived && !quiet && !prefs.dnd && m.ts >= Date.now() / 1000 - 60) playSfx("recv"); // not for backlog, nor for archived chats
   maybeNotify(c, m);
   renderChats();
 }
@@ -1354,6 +1526,7 @@ function onMessage(m) {
 // reconnect (older than a minute) is skipped so it does not turn into a flood.
 async function maybeNotify(c, m) {
   if (m.from_me || m.pending) return;
+  if (isChannel(c.jid) && channelOf(c.jid)?.muted !== false) return; // channels are silent unless you unmute them
   if (c.archived) return; // archived chats keep their unread badge but never pop up
   if (m.ts < Date.now() / 1000 - 60) return;
   if (prefs.dnd || !prefs.notifs) return;
@@ -1370,7 +1543,7 @@ function showToast(c, m, opts = {}) {
   const payload = {
     chat: opts.noChat ? "" : c.jid, name: display(c), freak: !!prefs.freakChats[c.jid],
     text: prefs.notifText ? label(m) : "New message", who: m.is_group && prefs.notifText ? (m.push_name || "Someone") : "",
-    avatar: avatarURL.get(c.jid) || "", secs: prefs.toastSecs, corner: prefs.toastCorner,
+    avatar: avatarURL.get(c.jid) || "", secs: prefs.toastSecs, corner: prefs.toastCorner, canReply: !isChannel(c.jid),
   };
   return window.__TAURI__.core.invoke("toast_show", { payload: JSON.stringify(payload), corner: prefs.toastCorner });
 }
@@ -1608,7 +1781,7 @@ const listener = (e) => {
       gotReady = true;
       setSelfName(m.name);
       (m.self || []).forEach((u) => selfUsers.add(u));
-      if (m.paired) { show(true); loadChats(); loadSettings(); refreshHomeStats(); loadStories(); } // render from cache before the network is up
+      if (m.paired) { show(true); loadChats(); loadChannels(); loadSettings(); refreshHomeStats(); loadStories(); } // render from cache before the network is up
       else $("status").textContent = "Waiting for QR…";
       break;
     case "qr": show(false); $("qr").src = m.png; $("status").textContent = "Scan with your phone"; break;
@@ -1629,8 +1802,11 @@ const listener = (e) => {
       sendPresence();
       markCurrentRead(); // retry receipts that could not be sent while offline
       loadCommunities();
+      if (current && isChannel(current.jid)) openChannel(current);
       renderChats();
       break;
+    case "channels_changed": loadChats(); loadChannels(); break;
+    case "channel_stats": onChannelStats(m); break;
     case "avatar_changed": {
       avatarURL.delete(m.jid); avatarState.delete(m.jid);
       requestAvatar(chats.get(m.jid) || { jid: m.jid, name: "" });
@@ -1649,6 +1825,8 @@ const listener = (e) => {
     case "deleted": if (m.chat === "status@broadcast") loadStories(); else { removeMessage(m.chat, m.id); loadChats(); } break;
     case "typing": onTyping(m); break;
     case "edited": onEdited(m); break;
+    case "reaction": onReaction(m); break;
+    case "poll_votes": onPollVotes(m); break;
     case "call": onCall(m); break;
     case "receipt":
       if (current && m.chat === current.jid) {
@@ -1800,12 +1978,14 @@ $("composer").onsubmit = (ev) => {
 };
 async function sendFiles(paths) {
   if (!current || !paths?.length) return;
+  if (isChannel(current.jid)) return toast("Files cannot be posted to a channel from here");
   const to = current.jid;
+  let reply_id = takeReply().reply_id; // only the first file carries the quote
   for (const path of paths) {
     const name = path.split(/[\\/]/).pop();
     const id = nextId; // the id call() is about to use: the core tags its progress events with it
     uploadProgress(id, 0, 0, name);
-    const r = await call({ cmd: "send_file", to, path });
+    const r = await call({ cmd: "send_file", to, path, reply_id }); reply_id = undefined;
     if (!r.ok) { uploadDone(id, false); toast("Send failed: " + r.error); return; }
     uploadDone(id, true);
     playSfx("send");
@@ -1849,7 +2029,7 @@ async function pickFiles(opts) {
   return sel ? [].concat(sel) : [];
 }
 
-$("attach").onclick = async () => sendFiles(await pickFiles({}));
+$("attach").onclick = () => toggleAttachMenu();
 
 // Drag & drop gives real file paths, so nothing is read into the webview.
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent((e) => {
@@ -1865,13 +2045,14 @@ async function sendStickerFile(p, optimistic) {
   if (!current) return;
   playSfx("send");
   const chat = current.jid;
+  const { reply_id, reply } = takeReply();
   let tmp = null;
   if (optimistic) { // show it right away (dimmed) and swap in the real message once the server accepts it
     tmp = { id: "tmp-" + nextId, chat, from_me: true, is_group: false, kind: "sticker", text: "", sender: "",
-      ts: nowTs(), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true };
+      ts: nowTs(), media: { w: 512, h: 512 }, localSrc: convertFileSrc(p), pending: true, reply };
     onMessage(tmp);
   }
-  const r = await call({ cmd: "send_sticker", to: chat, path: p });
+  const r = await call({ cmd: "send_sticker", to: chat, path: p, reply_id });
   if (tmp) {
     const i = curMsgs.indexOf(tmp);
     if (i >= 0) { curMsgs.splice(i, 1); $("msgs").children[i]?.remove(); }
@@ -2034,7 +2215,7 @@ async function sendGif(url) {
   $("stickers").hidden = true;
   playSfx("send");
   toast("Sending GIF\u2026");
-  const r = await call({ cmd: "send_gif", to, url });
+  const r = await call({ cmd: "send_gif", to, url, reply_id: takeReply().reply_id });
   if (r.ok) { if (r.message) onMessage(r.message); } else toast("GIF failed: " + r.error);
 }
 
@@ -2377,7 +2558,7 @@ function stopTyping() {
 }
 
 function noteTyping() {
-  if (!current) return;
+  if (!current || isChannel(current.jid)) return;
   if (!$("input").value.trim()) return stopTyping();
   const now = Date.now();
   if (typingTo !== current.jid) stopTyping();
@@ -2445,7 +2626,7 @@ const readAsBase64 = (file) => new Promise((resolve, reject) => {
 });
 
 async function onPaste(e) {
-  if (!current || e.target?.id === "search") return;
+  if (!current || isChannel(current.jid) || e.target?.id === "search") return;
   const cd = e.clipboardData;
   if (!cd) return;
   // Word, Excel and web pages put text plus a rendered picture on the clipboard: keep pasting the text.
@@ -2471,7 +2652,7 @@ async function sendPasted(caption) {
   const p = pasted, to = current.jid;
   clearPaste();
   toast("Sending image\u2026");
-  const r = await call({ cmd: "send_image_data", to, data: p.b64, text: caption });
+  const r = await call({ cmd: "send_image_data", to, data: p.b64, text: caption, reply_id: takeReply().reply_id });
   if (!r.ok) return toast("Send failed: " + r.error);
   if (r.message) onMessage(r.message);
 }
@@ -2618,16 +2799,17 @@ function sendReview() {
 
 // Sends a recording, applying the chosen effect first. "Original" sends the recording untouched.
 async function sendVoiceBlob(blob, to, fx) {
+  const reply_id = takeReply().reply_id;
   try {
     let res;
     if (fx === "none" || !window.VoiceFx) {
       toast("Sending voice message\u2026");
-      res = await call({ cmd: "send_voice", to, data: await readAsBase64(blob) });
+      res = await call({ cmd: "send_voice", to, data: await readAsBase64(blob), reply_id });
     } else {
       toast("Applying " + (VoiceFx.FX.find((f) => f.id === fx)?.name || "effect") + "\u2026");
       const pcm = await VoiceFx.render(await decodeRecording(blob), fx);
       const enc = await VoiceFx.encodeOpus(pcm);
-      res = await call({ cmd: "send_voice_opus", to, data: bytesToBase64(VoiceFx.pack(enc.head, enc.packets)) });
+      res = await call({ cmd: "send_voice_opus", to, data: bytesToBase64(VoiceFx.pack(enc.head, enc.packets)), reply_id });
     }
     if (!res.ok) return toast("Send failed: " + res.error);
     if (res.message) onMessage(res.message);
@@ -2779,7 +2961,7 @@ async function openGroupPanel(tab = "overview", cached) {
   }
   openInfoPage(nm, TABS, tab, (id) => openGroupPanel(id, r), page);
 }
-$("ginfo").onclick = () => (current && current.jid.endsWith("@g.us") ? openGroupPanel() : openDmPanel());
+$("ginfo").onclick = () => (current && isChannel(current.jid) ? openChannelPanel() : current && current.jid.endsWith("@g.us") ? openGroupPanel() : openDmPanel());
 
 // ---- one-to-one chat settings ---------------------------------------------------
 
@@ -3287,7 +3469,7 @@ function updateChatHead(arch, unread) {
   if (!ra || !ab) return;
   ra.disabled = !unread;
   ra.classList?.toggle("off", !unread);
-  const hasArch = !commView && (arch.length > 0 || showArchived);
+  const hasArch = !commView && !chanView && (arch.length > 0 || showArchived);
   ab.hidden = !hasArch;
   ab.classList?.toggle("on", showArchived);
   $("archlbl").textContent = showArchived ? "Back" : "Archived";
@@ -3297,8 +3479,8 @@ function updateChatHead(arch, unread) {
 }
 function readAll() {
   let any = false;
-  for (const c of chats.values()) if (c.unread) { c.unread = 0; any = true; call({ cmd: "read", chat: c.jid }); }
-  if (any) { renderChats(); toast("All chats marked as read"); }
+  for (const c of chats.values()) if (c.unread && isChannel(c.jid) === chanView) { c.unread = 0; any = true; call({ cmd: "read", chat: c.jid }); }
+  if (any) { renderChats(); toast(`All ${chanView ? "channels" : "chats"} marked as read`); }
 }
 $("readall").onclick = readAll;
 $("archbtn").onclick = () => { showArchived = !showArchived; renderChats(); };
@@ -3345,8 +3527,14 @@ function chatMenu(e, c) {
   closeChatMenu();
   const items = [];
   if (c.unread) items.push(["Mark as read", () => { c.unread = 0; call({ cmd: "read", chat: c.jid }); renderChats(); }]);
-  items.push([c.archived ? "Unarchive" : "Archive", () => setArchived(c, !c.archived)]);
-  items.push(["Delete chat", () => askDeleteChat(c), "danger"]);
+  if (isChannel(c.jid)) {
+    const muted = !!channelOf(c.jid)?.muted;
+    items.push([muted ? "Unmute" : "Mute", () => setChannelMuted(c.jid, !muted)]);
+    items.push(["Unfollow", () => unfollowChannel(c.jid), "danger"]);
+  } else {
+    items.push([c.archived ? "Unarchive" : "Archive", () => setArchived(c, !c.archived)]);
+    items.push(["Delete chat", () => askDeleteChat(c), "danger"]);
+  }
   const menu = h("div", { class: "cmenu", role: "menu" }, items.map(([t, fn, kind]) =>
     h("button", { type: "button", role: "menuitem", class: kind || "", onclick: () => { closeChatMenu(); fn(); } }, t)));
   document.body.appendChild(menu);
@@ -3414,3 +3602,267 @@ function notifyCall(m, text) {
     else window.__TAURI__.core.invoke("notify", { title: m.name || display(c), body: text, chat: c.jid }).catch(() => {});
   } catch (_) { /* a missing popup must not break the call banner */ }
 }
+
+// ---- reactions ---------------------------------------------------------------------------------------
+const QUICK_REACTIONS = ["\u{1F44D}", "\u2764\uFE0F", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
+
+// One chip per emoji with how many people used it; yours is highlighted, and clicking it takes it back.
+function rxEl(m) {
+  const by = new Map();
+  for (const [user, emoji] of Object.entries(m.reactions || {})) {
+    if (!by.has(emoji)) by.set(emoji, []);
+    by.get(emoji).push(user);
+  }
+  if (isChannel(m.chat)) return channelRxEl(m);
+  if (!by.size) return null;
+  const row = h("div", { class: "rx" });
+  for (const [emoji, users] of by) {
+    const mine = users.includes("me");
+    row.append(h("button", {
+      type: "button", class: "rxc" + (mine ? " mine" : ""),
+      title: users.map((u) => (u === "me" ? "You" : nameOf(u))).join(", "),
+      onclick: (e) => { e.stopPropagation(); reactTo(m, mine ? "" : emoji); },
+    }, emoji, users.length > 1 ? h("small", {}, String(users.length)) : null));
+  }
+  return row;
+}
+
+// Channels only tell how often an emoji was used, not by whom.
+function channelRxEl(m) {
+  const mine = m.reactions?.me || "", list = Object.entries(m.rx_counts || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  if (mine && !list.some(([e]) => e === mine)) list.push([mine, 1]);
+  if (!list.length) return null;
+  const can = !!channelOf(m.chat)?.reactions;
+  return h("div", { class: "rx" }, list.map(([emoji, n]) => h("button", {
+    type: "button", class: "rxc" + (emoji === mine ? " mine" : ""), disabled: !can,
+    onclick: (e) => { e.stopPropagation(); reactTo(m, emoji === mine ? "" : emoji); },
+  }, emoji, h("small", {}, fmtCount(n)))));
+}
+
+// Redraw the reaction chips and poll of one message in place.
+function repaintSocial(m) {
+  const el = $("msgs").children[curMsgs.indexOf(m)];
+  if (!el) return;
+  const box = $("msgs"), near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const old = el.querySelector(":scope > .rx"), now = rxEl(m);
+  if (old && now) old.replaceWith(now);
+  else if (old) old.remove();
+  else if (now) el.insertBefore(now, el.querySelector(":scope > .mtime"));
+  if (m.kind === "poll") el.querySelector(".poll")?.replaceWith(pollEl(m));
+  if (near) { quietScroll(); stickBottom(); }
+}
+
+function setReactionLocal(m, user, emoji) {
+  const was = m.reactions?.[user] || "";
+  if (isChannel(m.chat) && was !== emoji) {
+    const n = (m.rx_counts = { ...m.rx_counts });
+    if (was) n[was] = Math.max(0, (n[was] || 0) - 1);
+    if (emoji) n[emoji] = (n[emoji] || 0) + 1;
+  }
+  if (emoji) (m.reactions ||= {})[user] = emoji;
+  else if (m.reactions) { delete m.reactions[user]; if (!Object.keys(m.reactions).length) delete m.reactions; }
+  repaintSocial(m);
+}
+
+async function reactTo(m, emoji) {
+  if (!m.id || m.pending || String(m.id).startsWith("tmp-")) return;
+  const prev = m.reactions?.me || "";
+  if (prev === emoji) return;
+  setReactionLocal(m, "me", emoji);
+  const r = await call({ cmd: "react", chat: m.chat, msg_id: m.id, text: emoji });
+  if (!r.ok) { setReactionLocal(m, "me", prev); toast("Could not react: " + r.error); }
+}
+
+function onReaction(ev) {
+  if (!current || ev.chat !== current.jid) return;
+  const m = curMsgs.find((x) => x.id === ev.id);
+  if (m) setReactionLocal(m, ev.user, ev.emoji);
+}
+
+let rxPick = null;
+function closeReactPicker() { rxPick?.remove(); rxPick = null; }
+function openReactPicker(m, el) {
+  closeReactPicker();
+  const mine = m.reactions?.me || "";
+  const pick = h("div", { class: "rxpick" }, QUICK_REACTIONS.map((e) => h("button", {
+    type: "button", class: "rxp" + (e === mine ? " on" : ""), title: e === mine ? "Remove your reaction" : "React",
+    onclick: (ev) => { ev.stopPropagation(); closeReactPicker(); reactTo(m, e === mine ? "" : e); },
+  }, e)));
+  document.body.appendChild(pick);
+  const r = el.getBoundingClientRect?.() || { left: 0, right: 0, top: 60 };
+  const w = pick.offsetWidth || 260, vw = typeof innerWidth === "number" ? innerWidth : 1000;
+  pick.style.left = Math.max(8, Math.min(vw - w - 8, m.from_me ? r.right - w : r.left)) + "px";
+  pick.style.top = Math.max(8, r.top - 50) + "px";
+  rxPick = pick;
+}
+document.addEventListener("pointerdown", (e) => { if (rxPick && !(e.target.closest && e.target.closest(".rxpick"))) closeReactPicker(); }, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeReactPicker(); });
+$("msgs").addEventListener("scroll", closeReactPicker, { passive: true });
+
+// ---- polls -------------------------------------------------------------------------------------------
+function pollEl(m) {
+  const opts = m.media?.options || [], votes = m.votes || {}, mine = votes.me || [];
+  const voters = Object.keys(votes).length;
+  const wrap = h("div", { class: "poll" }, h("div", { class: "pq" }, "\u{1F4CA} " + (m.text || "Poll")),
+    h("div", { class: "phint" }, m.media?.multi ? "Select one or more" : "Select one"));
+  opts.forEach((name, i) => {
+    const who = Object.entries(votes).filter(([, v]) => v.includes(i)).map(([u]) => (u === "me" ? "You" : nameOf(u)));
+    const on = mine.includes(i), bar = h("b", {});
+    bar.style.width = (voters ? Math.round((100 * who.length) / voters) : 0) + "%";
+    wrap.append(h("button", {
+      type: "button", class: "popt" + (on ? " on" : ""), title: who.join(", ") || "No votes yet",
+      onclick: (e) => { e.stopPropagation(); votePoll(m, i); },
+    }, h("span", { class: "pchk" }, on ? "\u2713" : ""), h("span", { class: "pname" }, name), h("span", { class: "pcnt" }, String(who.length)), h("i", { class: "pbar" }, bar)));
+  });
+  wrap.append(h("div", { class: "pfoot" }, voters === 1 ? "1 vote" : `${voters} votes`));
+  return wrap;
+}
+
+function setVotesLocal(m, voter, idx) {
+  if (idx.length) (m.votes ||= {})[voter] = idx;
+  else if (m.votes) { delete m.votes[voter]; if (!Object.keys(m.votes).length) delete m.votes; }
+  repaintSocial(m);
+}
+
+async function votePoll(m, i) {
+  if (!m.id || String(m.id).startsWith("tmp-")) return;
+  if (isChannel(m.chat)) return toast("Vote in channel polls on your phone");
+  const mine = m.votes?.me || [];
+  const next = m.media?.multi ? (mine.includes(i) ? mine.filter((x) => x !== i) : [...mine, i].sort((a, b) => a - b)) : mine.includes(i) ? [] : [i];
+  setVotesLocal(m, "me", next);
+  const r = await call({ cmd: "vote_poll", chat: m.chat, msg_id: m.id, options: next.map((k) => m.media.options[k]) });
+  if (!r.ok) { setVotesLocal(m, "me", mine); toast("Could not vote: " + r.error); }
+}
+
+function onPollVotes(ev) {
+  if (!current || ev.chat !== current.jid) return;
+  const m = curMsgs.find((x) => x.id === ev.id);
+  if (m) setVotesLocal(m, ev.voter, ev.options || []);
+}
+
+function openPollModal() {
+  if (!current) return;
+  const to = current.jid;
+  const q = h("input", { class: "pin", placeholder: "Ask a question", maxLength: 255 });
+  const list = h("div", { class: "popts" });
+  const multi = h("input", { type: "checkbox" });
+  const addRow = () => {
+    if (list.children.length >= 12) return null;
+    const inp = h("input", { class: "pin", placeholder: "Option " + (list.children.length + 1), maxLength: 100 });
+    list.append(inp);
+    return inp;
+  };
+  addRow(); addRow();
+  const send = async () => {
+    const options = [...list.children].map((i) => i.value.trim()).filter(Boolean);
+    const text = q.value.trim();
+    if (!text) return toast("Write the question first");
+    if (new Set(options).size < 2) return toast("A poll needs at least two different options");
+    closeModal();
+    const r = await call({ cmd: "send_poll", to, text, options, value: multi.checked });
+    if (!r.ok) return toast("Could not send the poll: " + r.error);
+    playSfx("send");
+    if (r.message) onMessage(r.message);
+  };
+  openModal(h("h2", {}, "Create poll"), q, h("div", { class: "plabel" }, "Options"), list,
+    h("button", { type: "button", class: "padd", onclick: () => addRow()?.focus() }, "+ Add option"),
+    h("label", { class: "pmulti" }, multi, " Allow more than one answer"),
+    h("button", { type: "button", class: "psend", onclick: send }, "Send poll"));
+  q.focus();
+}
+
+// The paperclip offers files and polls.
+let attMenu = null;
+function closeAttachMenu() { attMenu?.remove(); attMenu = null; }
+function toggleAttachMenu() {
+  if (attMenu) return closeAttachMenu();
+  const item = (text, fn) => h("button", { type: "button", onclick: () => { closeAttachMenu(); fn(); } }, text);
+  attMenu = h("div", { class: "attmenu" },
+    item("\u{1F4CE}  Photo or file", async () => sendFiles(await pickFiles({}))),
+    item("\u{1F4CA}  Poll", openPollModal));
+  document.body.appendChild(attMenu);
+  const r = $("attach").getBoundingClientRect?.() || { left: 0, top: 0 };
+  attMenu.style.left = r.left + "px";
+  attMenu.style.bottom = ((typeof innerHeight === "number" ? innerHeight : 700) - r.top + 8) + "px";
+}
+document.addEventListener("pointerdown", (e) => { if (attMenu && !(e.target.closest && (e.target.closest(".attmenu") || e.target.closest("#attach")))) closeAttachMenu(); }, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAttachMenu(); });
+
+// ---- search inside the open chat ---------------------------------------------------------------------
+let csHits = [], csPos = -1, csQuery = "", csTimer = 0, csSeq = 0; // hits are newest first
+function csCount() {
+  $("cscount").textContent = !csQuery ? "" : csHits.length ? `${csPos + 1} of ${csHits.length}` : "No results";
+}
+function clearMarks() {
+  for (const mk of [...($("msgs").querySelectorAll?.("mark.csm") || [])]) mk.replaceWith(document.createTextNode(mk.textContent));
+  $("msgs").normalize?.();
+}
+function markText(el, q) {
+  if (!document.createTreeWalker || !q) return;
+  const low = q.toLowerCase(), walker = document.createTreeWalker(el, 4), nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const n of nodes) {
+    if (n.parentElement?.closest(".mtime,.tick,.mact,.quote,.s,.rx")) continue;
+    const t = n.nodeValue, lt = t.toLowerCase();
+    let pos = lt.indexOf(low);
+    if (pos < 0) continue;
+    const frag = document.createDocumentFragment();
+    let from = 0;
+    while (pos >= 0) {
+      frag.append(t.slice(from, pos));
+      const mk = document.createElement("mark"); mk.className = "csm"; mk.textContent = t.slice(pos, pos + q.length);
+      frag.append(mk);
+      from = pos + q.length; pos = lt.indexOf(low, from);
+    }
+    frag.append(t.slice(from));
+    n.replaceWith(frag);
+  }
+}
+async function csJump(pos) {
+  const hit = csHits[pos], c = current;
+  if (!hit || !c) return;
+  csPos = pos; csCount();
+  for (let guard = 0; !curMsgs.some((x) => x.id === hit.id) && !cacheDone.has(c.jid) && guard < 300 && current === c; guard++) await loadOlderCached();
+  if (current !== c || csHits[pos] !== hit) return;
+  const i = curMsgs.findIndex((x) => x.id === hit.id), el = $("msgs").children[i];
+  if (!el) return toast("That message is no longer in this chat");
+  clearMarks(); markText(el, csQuery);
+  const box = $("msgs"), er = el.getBoundingClientRect?.(), br = box.getBoundingClientRect?.();
+  if (er && br) box.scrollTo?.({ top: Math.max(0, box.scrollTop + (er.top - br.top) - (br.height - er.height) / 2), behavior: "smooth" });
+  el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+}
+async function csRun() {
+  const q = $("csq").value.trim(), c = current, seq = ++csSeq;
+  csQuery = q; csHits = []; csPos = -1; clearMarks();
+  if (!q || !c) return csCount();
+  const r = await call({ cmd: "search_msgs", chat: c.jid, query: q });
+  if (seq !== csSeq || current !== c) return;
+  csHits = r.ok ? r.hits || [] : [];
+  csCount();
+  if (csHits.length) csJump(0);
+}
+function csStep(dir) { // dir 1: further back in time
+  if (!csHits.length) return;
+  csJump((csPos + dir + csHits.length) % csHits.length);
+}
+function openChatSearch() {
+  if (!current) return;
+  $("csbar").hidden = false;
+  $("csq").focus(); $("csq").select?.();
+}
+function closeChatSearch() {
+  if ($("csbar").hidden) return;
+  $("csbar").hidden = true;
+  $("csq").value = ""; csQuery = ""; csHits = []; csPos = -1; csSeq++; clearTimeout(csTimer);
+  csCount(); clearMarks();
+}
+$("csbtn").onclick = () => ($("csbar").hidden ? openChatSearch() : closeChatSearch());
+$("csx").onclick = closeChatSearch;
+$("csup").onclick = () => csStep(1);
+$("csdown").onclick = () => csStep(-1);
+$("csq").oninput = () => { clearTimeout(csTimer); csTimer = setTimeout(csRun, 200); };
+$("csq").onkeydown = (e) => {
+  if (e.key === "Escape") { e.preventDefault(); closeChatSearch(); }
+  else if (e.key === "Enter") { e.preventDefault(); if (csQuery === $("csq").value.trim()) csStep(e.shiftKey ? -1 : 1); else { clearTimeout(csTimer); csRun(); } }
+};
+document.addEventListener("keydown", (e) => { if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && current) { e.preventDefault(); openChatSearch(); } });

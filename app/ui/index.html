@@ -49,6 +49,7 @@
     <div id="ctabs" class="ctabs" role="tablist">
       <button type="button" id="tab-chats" class="ctab on" role="tab" title="Chats"><svg class="cic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Chats</span></button>
       <button type="button" id="tab-comm" class="ctab" role="tab" title="Communities"><svg class="cic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3.2 3.2 0 0 1 0 5.9M17.5 14c2.1.6 3.5 2.4 3.5 5"/></svg><span>Communities</span><b id="commbadge" class="badge" hidden></b></button>
+      <button type="button" id="tab-chan" class="ctab" role="tab" title="Channels"><svg class="cic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4h3l8 4.5v-13L7 10zM18.5 9a4.2 4.2 0 0 1 0 6"/></svg><span>Channels</span><b id="chanbadge" class="badge" hidden></b></button>
     </div>
     <div id="chathead" class="chathead">
       <button type="button" id="readall" class="cpill" title="Mark every chat as read"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13l4 4 8-9M12 15l2 2 8-10"/></svg><span>Read all</span></button>
@@ -69,7 +70,8 @@
         <section class="hpanel"><h3 id="hrecent-t">Recent chats</h3><div id="hrecent"></div></section>
         <section class="hpanel"><h3>Tips</h3><ul class="htips">
           <li><kbd>Ctrl</kbd><kbd>K</kbd> jump to search</li>
-          <li><b>Right-click</b> a message to reply, edit, save or delete</li>
+          <li><b>Right-click</b> a message to reply, react, edit, save or delete</li>
+          <li><kbd>Ctrl</kbd><kbd>F</kbd> search inside a chat; the paperclip also makes <b>polls</b></li>
           <li><b>Right-click</b> a chat to archive or delete it from this app</li>
           <li>Tap the <b>sparkle</b> by the mic to pick a voice effect first</li>
           <li><b>Paste</b> or drag a picture into a chat to send it</li>
@@ -78,7 +80,14 @@
         </ul></section>
       </div>
     </div>
-    <header class="hdr"><span id="hav" class="av" hidden></span><div class="ht"><div id="title">Select a chat</div></div><button type="button" id="nukebtn" class="icon" title="Nuke them" aria-label="Nuke them"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10.1 8.709L7.2 3.686A9.6 9.6 0 0 1 16.8 3.686L13.9 8.709A3.8 3.8 0 0 0 10.1 8.709ZM15.8 12L21.6 12A9.6 9.6 0 0 1 16.8 20.314L13.9 15.291A3.8 3.8 0 0 0 15.8 12ZM10.1 15.291L7.2 20.314A9.6 9.6 0 0 1 2.4 12L8.2 12A3.8 3.8 0 0 0 10.1 15.291Z"/><circle cx="12" cy="12" r="1.9"/></svg></button><button type="button" id="ginfo" class="icon" title="Group settings" hidden>&#9881;</button></header>
+    <header class="hdr"><span id="hav" class="av" hidden></span><div class="ht"><div id="title">Select a chat</div></div><button type="button" id="csbtn" class="icon" title="Search in chat (Ctrl+F)" aria-label="Search in chat"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></button><button type="button" id="nukebtn" class="icon" title="Nuke them" aria-label="Nuke them"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M10.1 8.709L7.2 3.686A9.6 9.6 0 0 1 16.8 3.686L13.9 8.709A3.8 3.8 0 0 0 10.1 8.709ZM15.8 12L21.6 12A9.6 9.6 0 0 1 16.8 20.314L13.9 15.291A3.8 3.8 0 0 0 15.8 12ZM10.1 15.291L7.2 20.314A9.6 9.6 0 0 1 2.4 12L8.2 12A3.8 3.8 0 0 0 10.1 15.291Z"/><circle cx="12" cy="12" r="1.9"/></svg></button><button type="button" id="ginfo" class="icon" title="Group settings" hidden>&#9881;</button></header>
+    <div id="csbar" class="csbar" hidden>
+      <input id="csq" placeholder="Search in this chat" autocomplete="off">
+      <span id="cscount" class="cscount"></span>
+      <button type="button" id="csup" class="icon" title="Older match (Enter)" aria-label="Older match">&#9650;</button>
+      <button type="button" id="csdown" class="icon" title="Newer match (Shift+Enter)" aria-label="Newer match">&#9660;</button>
+      <button type="button" id="csx" class="icon" title="Close (Esc)" aria-label="Close search">&#10005;</button>
+    </div>
     <button id="older" type="button" hidden></button>
     <div id="msgs"></div>
     <div id="toast" class="toast" hidden></div>
@@ -118,6 +127,7 @@
       </div>
     </div>
     <div id="fxpop" class="fxpop" hidden></div>
+    <div id="chanbar" class="chanbar" hidden><span>Only admins can post in this channel</span><button type="button" id="chanmute" class="cpill" hidden>Mute</button></div>
     <form id="composer" autocomplete="off">
       <button type="button" id="attach" class="icon" title="Send a file" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.9 1.9 0 0 1-2.6-2.6l8.2-8.2"/></svg></button>
       <div class="inwrap"><textarea id="input" rows="1" placeholder="Type a message" disabled></textarea><div id="typingbar" class="typingbar" hidden><span id="tav"></span><span class="dots"><i></i><i></i><i></i></span><span id="ttext"></span></div></div>

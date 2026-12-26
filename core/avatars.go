@@ -93,6 +93,17 @@ func ensureAvatar(ctx context.Context, chat string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if jid.Server == types.NewsletterServer {
+			path, id, err := channelPicture(ctx, jid, ifThen(have, picID))
+			if err != nil {
+				return "", err
+			}
+			if have && picID != id {
+				_ = os.Remove(avatarFile(chat, picID))
+			}
+			putAvatar(chat, id, ifThen(path != "", "ok")+ifThen(path == "", "none"), time.Now().Unix())
+			return path, nil
+		}
 		info, err := fetchPictureInfo(ctx, jid, ifThen(have, picID))
 		now := time.Now().Unix()
 		switch {

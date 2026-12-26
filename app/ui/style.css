@@ -1253,3 +1253,64 @@ html[data-side="off"] .ctab .cic{display:block;flex:none;width:18px;height:18px;
 html[data-side="off"] .cpill svg{width:17px;height:17px}
 html[data-side="off"] .ctab span,html[data-side="off"] .cpill span{display:none}
 html[data-side="off"] .ctab .badge,html[data-side="off"] .cpill .badge{position:absolute;top:-2px;right:-4px}
+/* channels */
+#ctabs .ctab{min-width:0;padding:0 6px;gap:4px}
+#ctabs .ctab span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.chanadd{margin:4px 2px 8px}
+html[data-side="off"] .chanadd{display:none}
+.vtick{display:inline-grid;place-items:center;width:14px;height:14px;margin-left:5px;border-radius:50%;background:var(--acc);color:var(--ink,#fff);font:700 9px/1 sans-serif;vertical-align:1px}
+.chanbar{display:flex;align-items:center;justify-content:center;gap:12px;padding:12px;background:var(--panel);color:var(--dim);font-size:13px}
+.chanfound{padding:12px 2px}
+.chanfound small{display:block;margin-top:2px;color:var(--dim)}
+.chanfound p{max-height:140px;margin:8px 0 0;overflow-y:auto;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.rxc:disabled{cursor:default;opacity:1}
+/* reactions */
+.rx{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.rxc{display:inline-flex;align-items:center;gap:3px;height:22px!important;min-height:0!important;padding:0 7px!important;border-radius:999px!important;font-size:13px;line-height:1;cursor:pointer;
+  border:1px solid color-mix(in srgb,var(--text) 18%,transparent);background:color-mix(in srgb,var(--text) 9%,transparent);color:inherit}
+.rxc small{font-size:11px;opacity:.85}
+.rxc.mine{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 28%,transparent)}
+.rxc:hover{background:color-mix(in srgb,var(--text) 16%,transparent)}
+.rxpick{position:fixed;z-index:950;display:flex;gap:2px;padding:6px;border-radius:999px;background:var(--panel);box-shadow:0 8px 28px #0007,0 0 0 1px #ffffff1a;animation:rxin .16s cubic-bezier(.2,.9,.3,1.2)}
+[data-glass] .rxpick{background:color-mix(in srgb,var(--panel) 70%,transparent);-webkit-backdrop-filter:blur(22px) saturate(1.8);backdrop-filter:blur(22px) saturate(1.8)}
+.rxp{width:36px;height:36px;padding:0!important;min-height:0!important;border:0;border-radius:50%!important;background:none;font-size:21px;line-height:1;cursor:pointer;transition:transform .12s,background .12s}
+.rxp:hover{transform:scale(1.22);background:color-mix(in srgb,var(--text) 12%,transparent)}
+.rxp.on{background:color-mix(in srgb,var(--acc) 35%,transparent)}
+@keyframes rxin{from{opacity:0;transform:translateY(6px) scale(.92)}}
+.m.stk>.rx{position:absolute;left:6px;bottom:-12px;margin:0}
+.abtn.a-react i{font-style:normal}
+
+/* polls */
+.m.pollmsg{min-width:250px;max-width:340px}
+.poll .pq{font-weight:700;font-size:15px;line-height:1.3;overflow-wrap:anywhere}
+.poll .phint{font-size:11.5px;opacity:.6;margin:2px 0 8px}
+.popt{position:relative;display:grid;grid-template-columns:22px 1fr auto;align-items:center;gap:8px;width:100%;min-height:0!important;padding:8px 10px 11px!important;margin:0 0 6px;border:0;border-radius:10px!important;
+  background:color-mix(in srgb,var(--text) 8%,transparent);color:inherit;text-align:left;cursor:pointer;font:inherit;font-size:14px;overflow:hidden}
+.popt:hover{background:color-mix(in srgb,var(--text) 14%,transparent)}
+.pchk{width:18px;height:18px;border-radius:50%;border:2px solid color-mix(in srgb,var(--text) 40%,transparent);display:grid;place-items:center;font-size:11px;line-height:1;color:var(--ink,#fff)}
+.popt.on .pchk{background:var(--acc);border-color:var(--acc)}
+.pname{overflow-wrap:anywhere}
+.pcnt{font-size:12px;opacity:.75}
+.pbar{position:absolute;left:10px;right:10px;bottom:4px;height:3px;border-radius:2px;background:color-mix(in srgb,var(--text) 12%,transparent);overflow:hidden}
+.pbar b{display:block;height:100%;background:var(--acc);transition:width .3s}
+.pfoot{font-size:11.5px;opacity:.65;margin-top:2px}
+.pin{display:block;width:100%;box-sizing:border-box;margin:0 0 8px;padding:10px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--text) 20%,transparent);background:color-mix(in srgb,var(--text) 7%,transparent);color:inherit;font:inherit}
+.plabel{font-size:12px;font-weight:600;opacity:.7;margin:6px 2px}
+.padd{background:none;border:0;color:var(--acc);font:inherit;font-weight:600;cursor:pointer;padding:4px 2px;margin-bottom:6px}
+.pmulti{display:flex;align-items:center;gap:8px;margin:4px 2px 14px;font-size:14px;cursor:pointer}
+.psend{display:block;width:100%;padding:11px;border:0;border-radius:999px!important;background:var(--acc);color:var(--ink,#fff);font:inherit;font-weight:700;cursor:pointer}
+.attmenu{position:fixed;z-index:940;display:flex;flex-direction:column;min-width:170px;padding:6px;border-radius:14px;background:var(--panel);box-shadow:0 8px 28px #0007,0 0 0 1px #ffffff1a;animation:rxin .16s cubic-bezier(.2,.9,.3,1.2)}
+[data-glass] .attmenu{background:color-mix(in srgb,var(--panel) 70%,transparent);-webkit-backdrop-filter:blur(22px) saturate(1.8);backdrop-filter:blur(22px) saturate(1.8)}
+.attmenu button{text-align:left;padding:10px 12px!important;border:0;border-radius:9px!important;background:none;color:inherit;font:inherit;font-size:14px;cursor:pointer;min-height:0!important}
+.attmenu button:hover{background:color-mix(in srgb,var(--text) 12%,transparent)}
+
+/* search inside a chat */
+.hdr #csbtn{margin-left:auto;flex:none}
+.hdr #csbtn+#nukebtn{margin-left:0}
+.csbar{display:flex;align-items:center;gap:6px;padding:6px 12px;border-bottom:1px solid #ffffff14;background:var(--panel);flex:none}
+.csbar[hidden]{display:none}
+[data-glass] .csbar{background:color-mix(in srgb,var(--panel) 60%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+.csbar input{flex:1;min-width:0;height:34px;padding:0 14px;border-radius:999px;border:1px solid color-mix(in srgb,var(--text) 18%,transparent);background:color-mix(in srgb,var(--text) 8%,transparent);color:inherit;font:inherit}
+.cscount{font-size:12px;opacity:.7;white-space:nowrap;min-width:64px;text-align:center}
+.csbar .icon{width:32px;height:32px;font-size:12px}
+mark.csm{background:#ffd43b;color:#000;border-radius:3px;padding:0 1px}

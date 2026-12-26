@@ -15,6 +15,7 @@ import (
 )
 
 func runCommand(ctx context.Context, c command) {
+	ctx = withReply(ctx, c.ReplyID) // media sends quote this message when it is set
 	reply := func(ok bool, extra map[string]any) {
 		m := map[string]any{"type": "reply", "id": c.ID, "ok": ok}
 		for k, v := range extra {
@@ -23,6 +24,11 @@ func runCommand(ctx context.Context, c command) {
 		emit(m)
 	}
 	fail := func(err error) { reply(false, map[string]any{"error": err.Error()}) }
+
+	if err := channelRefuses(c); err != nil {
+		fail(err)
+		return
+	}
 
 	switch c.Cmd {
 	case "ping":
@@ -250,6 +256,13 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"path": p})
+	case "channels", "channel_lookup", "channel_open", "channel_follow", "channel_mute":
+		res, err := channelCommand(ctx, c)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, res)
 	case "communities":
 		list, err := listCommunities(ctx)
 		if err != nil {
@@ -257,6 +270,43 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"communities": list})
+	case "react":
+		jid, err := types.ParseJID(c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := sendReaction(ctx, jid, c.MsgID, c.Text); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "send_poll":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		m, err := sendPoll(ctx, jid, c.Text, c.Options, c.Value)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "vote_poll":
+		jid, err := types.ParseJID(c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		idx, err := sendVote(ctx, jid, c.MsgID, c.Options)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"options": idx})
+	case "search_msgs":
+		reply(true, map[string]any{"hits": searchMessages(c.Chat, c.Query, 500)})
 	case "stories":
 		reply(true, map[string]any{"groups": listStories(ctx)})
 	case "stats":
@@ -398,7 +448,7 @@ func runCommand(ctx context.Context, c command) {
 			self = wa.Store.ID.String()
 		}
 		_, _ = saveMessage(msgRow{ID: resp.ID, Chat: c.To, Sender: self, FromMe: true,
-			IsGroup: jid.Server == types.GroupServer, TS: resp.Timestamp.Unix(), Kind: "text", Text: c.Text, Reply: quote, Mentions: mentions})
+			IsGroup: jid.Server == types.GroupServer, TS: resp.Timestamp.Unix(), Kind: "text", Text: c.Text, Reply: quote, Mentions: mentions, ServerID: resp.ServerID})
 		reply(true, map[string]any{"msg_id": resp.ID, "ts": resp.Timestamp.Unix()})
 	default:
 		reply(false, map[string]any{"error": "unknown cmd: " + c.Cmd})
@@ -489,6 +539,16 @@ func validMentions(in []string) []string {
 // buildText makes a text message, optionally quoting a stored message and/or tagging people.
 func buildText(ctx context.Context, chat types.JID, text, quotedID string, mentions []string) (*waE2E.Message, *replyInfo) {
 	ci := &waE2E.ContextInfo{MentionedJID: mentions}
+	info := addQuote(ctx, ci, chat, quotedID)
+	if info == nil && len(mentions) == 0 {
+		return &waE2E.Message{Conversation: proto.String(text)}, nil // plain text needs no context
+	}
+	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}}, info
+}
+
+// addQuote makes ci quote a stored message (so the recipient sees it as a reply). It returns nil when there
+// is nothing to quote: no id given, or the message is not in the local store.
+func addQuote(ctx context.Context, ci *waE2E.ContextInfo, chat types.JID, quotedID string) *replyInfo {
 	var info *replyInfo
 	if quotedID != "" {
 		if kind, qtext, sender, fromMe, raw, err := getQuoted(chat.String(), quotedID); err == nil {
@@ -520,10 +580,7 @@ func buildText(ctx context.Context, chat types.JID, text, quotedID string, menti
 			info = &replyInfo{ID: quotedID, Sender: participant, Kind: kind, Text: qtext}
 		}
 	}
-	if info == nil && len(mentions) == 0 {
-		return &waE2E.Message{Conversation: proto.String(text)}, nil // plain text needs no context
-	}
-	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}}, info
+	return info
 }
 
 // mentionsOf lists the JIDs a message tags.
@@ -560,6 +617,13 @@ func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw [
 		return "text", m.GetConversation(), nil, nil, nil
 	case m.GetExtendedTextMessage() != nil:
 		return "text", m.GetExtendedTextMessage().GetText(), nil, nil, nil
+	case pollOf(m) != nil:
+		p := pollOf(m)
+		var opts []string
+		for _, o := range p.GetOptions() {
+			opts = append(opts, o.GetOptionName())
+		}
+		return "poll", p.GetName(), &mediaMeta{Options: opts, Multi: p.GetSelectableOptionsCount() != 1}, nil, nil
 	case m.GetStickerMessage() != nil:
 		s := m.GetStickerMessage()
 		return "sticker", "", &mediaMeta{Mime: s.GetMimetype(), W: int(s.GetWidth()), H: int(s.GetHeight()), Anim: s.GetIsAnimated(), Size: s.GetFileLength()}, nil, mk(s)
@@ -589,6 +653,10 @@ func resolveName(ctx context.Context, chat types.JID, pushName string, fromMe bo
 	if chat.Server == types.GroupServer {
 		if info, err := wa.GetGroupInfo(ctx, chat); err == nil {
 			name = info.Name
+		}
+	} else if chat.Server == types.NewsletterServer {
+		if info, err := wa.GetNewsletterInfo(ctx, chat); err == nil && info != nil {
+			name = info.ThreadMeta.Name.Text
 		}
 	} else {
 		name = contactName(ctx, chat)
@@ -646,6 +714,7 @@ func handleEvent(ctx context.Context, evt any) {
 	case *events.Connected:
 		emit(map[string]any{"type": "connected", "name": selfName()})
 		go syncGroupNames(ctx)
+		go syncChannels(ctx)
 		go func() { // the phone-number <-> @lid map can fill in after startup
 			if gone := mergeTwinChats(ctx); len(gone) > 0 {
 				emit(map[string]any{"type": "chats_merged", "gone": gone})
@@ -675,7 +744,26 @@ func handleEvent(ctx context.Context, evt any) {
 		if ev, ok := typingEvent(v); ok {
 			emit(ev)
 		}
+	case *events.NewsletterJoin:
+		c := channelFrom(&v.NewsletterMetadata)
+		saveChannel(c)
+		channelsChanged()
+	case *events.NewsletterLeave:
+		forgetChannel(v.ID.String())
+		channelsChanged()
+	case *events.NewsletterMuteChange:
+		_, _ = db.Exec(`UPDATE channels SET muted=? WHERE jid=?`, v.Mute != types.NewsletterMuteOff, v.ID.String())
+		channelsChanged()
+	case *events.NewsletterLiveUpdate:
+		updateStats(v.JID.String(), v.Messages)
 	case *events.Message:
+		if v.Info.Chat.Server == types.NewsletterServer {
+			handleChannelMessage(ctx, v)
+			return
+		}
+		if handleReaction(ctx, v) || handlePollVote(ctx, v) {
+			return
+		}
 		if handleRevoke(v.Message, v.Info.Chat) {
 			return
 		}
@@ -808,6 +896,8 @@ func sendReadReceipts(ctx context.Context, chat string) {
 				continue
 			}
 			sender = sender.ToNonAD()
+		} else if chatJID.Server == types.NewsletterServer {
+			sender = types.EmptyJID // posts have no author
 		}
 		ids := make([]types.MessageID, len(b.IDs))
 		copy(ids, b.IDs)
@@ -843,11 +933,12 @@ func rowFromEvent(v *events.Message) (msgRow, bool) {
 		return msgRow{}, false
 	}
 	m := msgRow{
-		ID: v.Info.ID, Chat: canonJID(context.Background(), v.Info.Chat).String(), Sender: v.Info.Sender.String(),
+		ServerID: v.Info.ServerID,
+		ID:       v.Info.ID, Chat: canonJID(context.Background(), v.Info.Chat).String(), Sender: v.Info.Sender.String(),
 		PushName: v.Info.PushName, FromMe: v.Info.IsFromMe, IsGroup: v.Info.IsGroup,
 		TS: v.Info.Timestamp.Unix(), Kind: kind, Text: text, Media: meta, thumb: thumb, raw: raw, Reply: replyOf(v.Message), Mentions: mentionsOf(v.Message),
 	}
-	if !v.Info.IsGroup {
+	if !v.Info.IsGroup && v.Info.Chat.Server != types.NewsletterServer {
 		if ci := contextOf(v.Message); ci != nil {
 			noteEphemeral(v.Info.Chat.String(), ci.GetExpiration())
 		}

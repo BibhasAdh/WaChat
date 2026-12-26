@@ -38,6 +38,13 @@ func requestOlder(ctx context.Context, chat string) error {
 	if err != nil {
 		return err
 	}
+	if jid.Server == types.NewsletterServer { // posts come from the servers, not from the phone
+		added, err := olderPosts(jid, fetchFrom(ctx, jid))
+		if err == nil {
+			emit(map[string]any{"type": "history", "chat": chat, "added": added})
+		}
+		return err
+	}
 	var id string
 	var fromMe bool
 	var ts int64
