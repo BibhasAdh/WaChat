@@ -94,7 +94,7 @@ func ensureAvatar(ctx context.Context, chat string) (string, error) {
 			return "", err
 		}
 		if jid.Server == types.NewsletterServer {
-			path, id, err := channelPicture(ctx, jid, ifThen(have, picID))
+			path, id, err := channelPicture(ctx, jid, ifThen(have, picID), false)
 			if err != nil {
 				return "", err
 			}
@@ -104,7 +104,7 @@ func ensureAvatar(ctx context.Context, chat string) (string, error) {
 			putAvatar(chat, id, ifThen(path != "", "ok")+ifThen(path == "", "none"), time.Now().Unix())
 			return path, nil
 		}
-		info, err := fetchPictureInfo(ctx, jid, ifThen(have, picID))
+		info, err := fetchPictureInfo(ctx, jid, ifThen(have, picID), true)
 		now := time.Now().Unix()
 		switch {
 		case errors.Is(err, whatsmeow.ErrProfilePictureNotSet), errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized):
@@ -135,6 +135,58 @@ func ensureAvatar(ctx context.Context, chat string) (string, error) {
 	return v.(string), nil
 }
 
+// fullAvatarFile is where the full-size version of a picture is kept, apart from its preview.
+func fullAvatarFile(jid, picID string) string { return avatarFile(jid, "full_"+picID) }
+
+// fullAvatar returns the path of a chat's full-size picture, or "" if it has none (or hides it).
+// It always asks WhatsApp for the current picture, but only downloads one it does not have yet.
+func fullAvatar(ctx context.Context, chat string) (string, error) {
+	v, err, _ := flight.Do("avfull|"+chat, func() (any, error) {
+		jid, err := types.ParseJID(chat)
+		if err != nil {
+			return "", err
+		}
+		var path string
+		if jid.Server == types.NewsletterServer {
+			if path, _, err = channelPicture(ctx, jid, "", true); err != nil || path == "" {
+				return "", err
+			}
+		} else {
+			info, err := fetchPictureInfo(ctx, jid, "", false)
+			switch {
+			case errors.Is(err, whatsmeow.ErrProfilePictureNotSet), errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized):
+				return "", nil
+			case err != nil:
+				return "", err
+			case info == nil || !pictureHost(info.URL):
+				return "", errors.New("unexpected picture reply")
+			}
+			path = fullAvatarFile(chat, info.ID)
+			if !fileExists(path) {
+				if err := downloadTo(ctx, info.URL, path); err != nil {
+					return "", err
+				}
+			}
+		}
+		removeOldFullAvatars(chat, path)
+		return path, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return v.(string), nil
+}
+
+// removeOldFullAvatars deletes a chat's earlier full-size pictures, keeping only the current one.
+func removeOldFullAvatars(chat, keep string) {
+	old, _ := filepath.Glob(strings.TrimSuffix(fullAvatarFile(chat, ""), ".jpg") + "*.jpg")
+	for _, p := range old {
+		if p != keep {
+			_ = os.Remove(p)
+		}
+	}
+}
+
 func ifThen(ok bool, s string) string {
 	if ok {
 		return s
@@ -142,9 +194,9 @@ func ifThen(ok bool, s string) string {
 	return ""
 }
 
-// fetchPictureInfo asks for the small preview. Hidden-ID (LID) contacts are retried by phone number.
-func fetchPictureInfo(ctx context.Context, jid types.JID, existing string) (*types.ProfilePictureInfo, error) {
-	params := &whatsmeow.GetProfilePictureParams{Preview: true, ExistingID: existing}
+// fetchPictureInfo asks for the small preview or the full-size picture. Hidden-ID (LID) contacts are retried by phone number.
+func fetchPictureInfo(ctx context.Context, jid types.JID, existing string, preview bool) (*types.ProfilePictureInfo, error) {
+	params := &whatsmeow.GetProfilePictureParams{Preview: preview, ExistingID: existing}
 	info, err := wa.GetProfilePictureInfo(ctx, jid, params)
 	if err != nil && jid.Server == types.HiddenUserServer {
 		if pn, e := wa.Store.LIDs.GetPNForLID(ctx, jid); e == nil && !pn.IsEmpty() {

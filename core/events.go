@@ -78,6 +78,13 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"path": p})
+	case "avatar_full":
+		p, err := fullAvatar(ctx, c.Chat)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"path": p})
 	case "presence":
 		// Only claim to be online while the window is focused, or WhatsApp stops notifying the phone.
 		p := types.PresenceUnavailable

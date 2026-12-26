@@ -3516,6 +3516,18 @@ function askDeleteChat(c) {
   $("mbox").className = "mbox ios";
 }
 
+// The chat's picture at full size (the list only holds small previews).
+async function viewPicture(c) {
+  toast("Loading picture\u2026");
+  try {
+    const r = await call({ cmd: "avatar_full", chat: c.jid });
+    if (!r.ok) { toast("Couldn't load the picture: " + r.error); return; }
+    if (!r.path) { toast("No profile picture to show"); return; }
+    $("toast").hidden = true;
+    openLightbox(convertFileSrc(r.path));
+  } catch (e) { toast(String(e.message || e)); }
+}
+
 // Right-click a chat in the list.
 let chatMenuEl = null, chatMenuOffs = [];
 function closeChatMenu() {
@@ -3526,6 +3538,7 @@ function closeChatMenu() {
 function chatMenu(e, c) {
   closeChatMenu();
   const items = [];
+  if (avatarURL.get(c.jid) !== "") items.push(["View profile picture", () => viewPicture(c)]); // "" = known to have none
   if (c.unread) items.push(["Mark as read", () => { c.unread = 0; call({ cmd: "read", chat: c.jid }); renderChats(); }]);
   if (isChannel(c.jid)) {
     const muted = !!channelOf(c.jid)?.muted;

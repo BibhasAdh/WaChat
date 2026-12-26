@@ -434,8 +434,8 @@ func reactToPost(ctx context.Context, jid types.JID, id, emoji string) error {
 
 // ---- pictures ----
 
-// channelPicture downloads a channel's picture. Channels keep it in their metadata, not in the profile-picture service.
-func channelPicture(ctx context.Context, jid types.JID, existing string) (path, picID string, err error) {
+// channelPicture downloads a channel's picture, as a small preview or full size. Channels keep it in their metadata, not in the profile-picture service.
+func channelPicture(ctx context.Context, jid types.JID, existing string, full bool) (path, picID string, err error) {
 	n, err := wa.GetNewsletterInfo(ctx, jid)
 	if err != nil {
 		return "", "", err
@@ -444,13 +444,17 @@ func channelPicture(ctx context.Context, jid types.JID, existing string) (path, 
 		return "", "", nil
 	}
 	pic := n.ThreadMeta.Preview
-	if pic.URL == "" && pic.DirectPath == "" && n.ThreadMeta.Picture != nil {
+	if n.ThreadMeta.Picture != nil && (full || pic.URL == "" && pic.DirectPath == "") {
 		pic = *n.ThreadMeta.Picture
 	}
 	if pic.URL == "" && pic.DirectPath == "" {
 		return "", "", nil
 	}
 	path = avatarFile(jid.String(), pic.ID)
+	if full {
+		path = fullAvatarFile(jid.String(), pic.ID)
+		existing = pic.ID // the file name carries the id, so a file that is there is current
+	}
 	if pic.ID != "" && pic.ID == existing && fileExists(path) {
 		return path, pic.ID, nil
 	}

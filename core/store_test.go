@@ -102,6 +102,28 @@ func TestPictureHostAllowlist(t *testing.T) {
 	}
 }
 
+// Cleaning up old full-size pictures must leave the current one, the preview and other chats alone.
+func TestRemoveOldFullAvatars(t *testing.T) {
+	avatarDir = t.TempDir()
+	a, b := "a@s.whatsapp.net", "b@s.whatsapp.net"
+	old, cur := fullAvatarFile(a, "1"), fullAvatarFile(a, "2")
+	keep := []string{cur, avatarFile(a, "2"), fullAvatarFile(b, "1")}
+	for _, p := range append([]string{old}, keep...) {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeOldFullAvatars(a, cur)
+	if fileExists(old) {
+		t.Fatal("old full-size picture was kept")
+	}
+	for _, p := range keep {
+		if !fileExists(p) {
+			t.Fatalf("%s was removed", p)
+		}
+	}
+}
+
 // A new picture id must map to a new file, so the UI never serves a stale cached image.
 func TestAvatarFilePerPictureID(t *testing.T) {
 	avatarDir = t.TempDir()
