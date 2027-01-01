@@ -101,6 +101,7 @@ func main() {
 	client.AddEventHandler(func(evt any) { handleEvent(ctx, evt) })
 
 	mergeTwinChats(ctx) // one chat per person: fold phone-number chats into their @lid twins
+	takePhoneFlags(ctx) // so the first chat list already has what is muted, pinned and archived on the phone
 
 	// Tell the UI right away so it can render from the local cache while we connect.
 	paired := client.Store.ID != nil

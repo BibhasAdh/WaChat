@@ -47,20 +47,26 @@ CREATE TABLE IF NOT EXISTS poll_votes(
 CREATE TABLE IF NOT EXISTS channels(
   jid TEXT PRIMARY KEY, name TEXT NOT NULL, descr TEXT NOT NULL, subs INTEGER NOT NULL, verified INTEGER NOT NULL,
   muted INTEGER NOT NULL, admin INTEGER NOT NULL, invite TEXT NOT NULL, reactions INTEGER NOT NULL,
-  synced_to INTEGER NOT NULL DEFAULT 0);`)
+  synced_to INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS flag_sync(
+  chat TEXT NOT NULL, flag TEXT NOT NULL, value INTEGER NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat, flag));`)
 	if err != nil {
 		return err
 	}
 	_, _ = db.Exec(`DELETE FROM uploads WHERE key NOT LIKE 'v2|%'`) // v1 entries lacked the media key
 	// Columns added after v0; ignore "duplicate column" on already-migrated databases.
 	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1", "edited INTEGER NOT NULL DEFAULT 0",
-		"server_id INTEGER NOT NULL DEFAULT 0", "views INTEGER NOT NULL DEFAULT 0", "rx_counts TEXT"} { // the last three: channel posts
+		"server_id INTEGER NOT NULL DEFAULT 0", "views INTEGER NOT NULL DEFAULT 0", "rx_counts TEXT", // these three: channel posts
+		"fwd INTEGER NOT NULL DEFAULT 0"} {
 		if _, e := db.Exec("ALTER TABLE messages ADD COLUMN " + col); e != nil && !strings.Contains(e.Error(), "duplicate column") {
 			return e
 		}
 	}
-	if _, e := db.Exec("ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"); e != nil && !strings.Contains(e.Error(), "duplicate column") {
-		return e
+	// See chatflags.go. phone_flags: the phone's settings for this chat were taken over.
+	for _, col := range []string{"archived", "pinned", "muted_until", "phone_flags"} {
+		if _, e := db.Exec("ALTER TABLE chats ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0"); e != nil && !strings.Contains(e.Error(), "duplicate column") {
+			return e
+		}
 	}
 	return nil
 }
@@ -86,6 +92,20 @@ type mediaMeta struct {
 
 	Options []string `json:"options,omitempty"` // a poll's choices
 	Multi   bool     `json:"multi,omitempty"`   // a poll that allows more than one choice
+
+	Note     bool          `json:"note,omitempty"` // a round video note
+	Lat      float64       `json:"lat,omitempty"`  // a place
+	Lng      float64       `json:"lng,omitempty"`
+	Live     bool          `json:"live,omitempty"`  // a live location (we only know where it started)
+	Addr     string        `json:"addr,omitempty"`  // where a place or an event is
+	Link     string        `json:"link,omitempty"`  // web page of a place, or call link of an event
+	Desc     string        `json:"desc,omitempty"`  // what an event is about, or the words that came with an invite
+	Start    int64         `json:"start,omitempty"` // an event's times in unix seconds; End is also when an invite expires
+	End      int64         `json:"end,omitempty"`
+	Canceled bool          `json:"canceled,omitempty"`
+	Cards    []contactCard `json:"cards,omitempty"`   // shared contacts
+	Buttons  []msgButton   `json:"buttons,omitempty"` // under a business message
+	What     string        `json:"what,omitempty"`    // what a placeholder stands for
 }
 
 type msgRow struct {
@@ -113,11 +133,38 @@ type msgRow struct {
 	ServerID     int               `json:"-"`                       // channel posts: the id WhatsApp counts them by
 	Views        int               `json:"views,omitempty"`         // channel posts: how many people saw it
 	RxCounts     map[string]int    `json:"rx_counts,omitempty"`     // channel posts: emoji -> how many used it
+	Forwarded    int               `json:"fwd,omitempty"`           // how many times it was forwarded on its way here
 	thumb        []byte            // inline JPEG preview, sent to the UI as a data URI
 	raw          []byte            // marshaled WhatsApp media message, needed to download later
 }
 
+// preview is the one-line version of a message for the chat list. label() in app.js says the same.
 func preview(m msgRow) string {
+	or := func(s, fallback string) string {
+		if s != "" {
+			return s
+		}
+		return fallback
+	}
+	meta := mediaMeta{}
+	if m.Media != nil {
+		meta = *m.Media
+	}
+	switch m.Kind {
+	case "location":
+		if meta.Live {
+			return "\U0001F4CD " + or(m.Text, "Live location")
+		}
+		return "\U0001F4CD " + or(m.Text, "Location")
+	case "contact":
+		return "\U0001F464 " + or(m.Text, "Contact")
+	case "invite":
+		return "\u2709\uFE0F Invite to " + or(m.Text, "a group")
+	case "event":
+		return "\U0001F4C5 " + or(m.Text, "Event")
+	case "unsupported":
+		return strings.TrimSpace("[" + or(meta.What, "unsupported message") + "] " + m.Text)
+	}
 	if m.Text != "" {
 		return m.Text
 	}
@@ -127,6 +174,9 @@ func preview(m msgRow) string {
 	case "image":
 		return "[image]"
 	case "video":
+		if meta.Note {
+			return "[video note]"
+		}
 		return "[video]"
 	case "audio":
 		return "[voice message]"
@@ -165,8 +215,8 @@ func saveMessageAs(m msgRow, live bool) (bool, error) {
 		b, _ := json.Marshal(m.Mentions)
 		mentions = string(b)
 	}
-	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen,server_id,views,rx_counts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen, m.ServerID, m.Views, rxJSON(m.RxCounts))
+	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen,server_id,views,rx_counts,fwd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen, m.ServerID, m.Views, rxJSON(m.RxCounts), m.Forwarded)
 	if err != nil {
 		return false, err
 	}
@@ -215,8 +265,11 @@ func markRead(jid string) {
 	_, _ = db.Exec(`UPDATE chats SET unread=0 WHERE jid=?`, jid)
 }
 
+// listChats returns the newest chats and every pinned one. Chats without messages (ts 0) are included if they are muted
+// or archived, so the UI knows about that when the first message arrives.
 func listChats() []map[string]any {
-	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread,archived FROM chats WHERE last_ts>0 ORDER BY last_ts DESC LIMIT 500`)
+	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread,archived,pinned,muted_until FROM chats
+WHERE last_ts>0 OR archived<>0 OR pinned<>0 OR muted_until<>0 ORDER BY pinned>0 DESC, last_ts DESC LIMIT 500`)
 	if err != nil {
 		return nil
 	}
@@ -224,10 +277,10 @@ func listChats() []map[string]any {
 	out := []map[string]any{}
 	for rows.Next() {
 		var jid, name, last string
-		var ts, unread int64
+		var ts, unread, pinned, muted int64
 		var archived bool
-		if rows.Scan(&jid, &name, &last, &ts, &unread, &archived) == nil {
-			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread, "archived": archived})
+		if rows.Scan(&jid, &name, &last, &ts, &unread, &archived, &pinned, &muted) == nil {
+			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread, "archived": archived, "pinned": pinned, "muted": muted})
 		}
 	}
 	return out
@@ -238,7 +291,7 @@ func listMessages(chat string, limit int, before int64) []msgRow {
 	if before == 0 {
 		before = 1 << 62
 	}
-	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,views,rx_counts,
+	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,views,rx_counts,fwd,
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id),
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id AND r.type='read')
 FROM messages
@@ -252,7 +305,7 @@ WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit
 		var m msgRow
 		var meta, reply, mentions, rx sql.NullString
 		var thumb []byte
-		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Views, &rx, &m.Delivered, &m.Read) == nil {
+		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Views, &rx, &m.Forwarded, &m.Delivered, &m.Read) == nil {
 			if rx.Valid {
 				_ = json.Unmarshal([]byte(rx.String), &m.RxCounts)
 			}
@@ -462,11 +515,6 @@ func oneTimeWord(m *mediaMeta) string {
 		return "photo or video" // the phone only told us that something one-time arrived
 	}
 	return "photo"
-}
-
-// archiveChat hides a chat from the main list (or brings it back). Local to this app: the phone is untouched.
-func archiveChat(jid string, on bool) {
-	_, _ = db.Exec(`UPDATE chats SET archived=? WHERE jid=?`, on, jid)
 }
 
 // deleteChatLocal removes a chat and its cached messages from this app only. Nothing is sent to WhatsApp, so the

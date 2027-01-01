@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -67,6 +70,82 @@ func TestPollIsStoredWithVotes(t *testing.T) {
 	}
 	if preview(m) != "\U0001F4CA Poll" && m.Text == "" {
 		t.Fatal("poll preview")
+	}
+}
+
+func TestSearchEverywhere(t *testing.T) {
+	openTestDB(t)
+	ctx := context.Background()
+	news := testChannel.String()
+	for i, m := range []msgRow{
+		{ID: "1", Chat: "a@lid", Sender: "a@lid", Text: "Dinner at 8?"},
+		{ID: "2", Chat: "g@g.us", Sender: "b@lid", PushName: "Bea", Text: "no dinner today"},
+		{ID: "3", Chat: "a@lid", FromMe: true, Kind: "image", Text: "dinner is served"},
+		{ID: "4", Chat: statusChat, Sender: "a@lid", Text: "dinner story"},
+		{ID: "5", Chat: news, Sender: news, Text: "dinner recipes"},
+		{ID: "6", Chat: "a@lid", Sender: "a@lid", Kind: "audio"},
+		{ID: "7", Chat: "a@lid", Sender: "a@lid", Text: "100% unrelated"},
+	} {
+		if m.Kind == "" {
+			m.Kind = "text"
+		}
+		m.TS = int64(1000 + i)
+		if _, err := saveMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putTranscript("a@lid", "6", "are we having dinner or not")
+	ids := func(q string, channels bool, limit int) string {
+		s := ""
+		for _, h := range searchEverywhere(ctx, q, channels, limit) {
+			s += h.ID
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		q        string
+		channels bool
+		limit    int
+		want     string
+	}{
+		{"dinner", false, 50, "6321"}, // newest first, stories and channels left out
+		{"dinner", true, 50, "5"},     // the Channels tab looks through posts instead
+		{"dinner", false, 2, "63"}, {"0%", false, 50, "7"}, {" ", false, 50, ""}, {"nothing", false, 50, ""},
+	} {
+		if got := ids(tc.q, tc.channels, tc.limit); got != tc.want {
+			t.Errorf("search %q (channels %v) = %q, want %q", tc.q, tc.channels, got, tc.want)
+		}
+	}
+	h := searchEverywhere(ctx, "dinner", false, 50)
+	if h[0].Kind != "audio" || h[0].Text != "are we having dinner or not" {
+		t.Errorf("a transcript hit must show the transcript: %+v", h[0])
+	}
+	if !h[1].FromMe || h[1].Chat != "a@lid" || h[1].TS != 1002 || h[2].PushName != "Bea" || h[2].Chat != "g@g.us" {
+		t.Errorf("hits: %+v", h)
+	}
+}
+
+func TestSnippet(t *testing.T) {
+	long := strings.Repeat("word ", 40) + "the NEEDLE\n is here " + strings.Repeat("tail ", 60)
+	got := snippet(long, "needle")
+	if !strings.HasPrefix(got, "\u2026") || !strings.HasSuffix(got, "\u2026") || !strings.Contains(got, "the NEEDLE is here") || len([]rune(got)) > 170 {
+		t.Fatalf("%q", got)
+	}
+	for text, want := range map[string]string{"short needle": "short needle", "  two\n\nlines ": "two lines", "": ""} {
+		if got := snippet(text, "needle"); got != want {
+			t.Errorf("%q -> %q", text, got)
+		}
+	}
+	if got := snippet(strings.Repeat("\u0928\u092E\u0938\u094D\u0924\u0947 ", 60)+"needle", "needle"); !strings.HasSuffix(got, "needle") || !utf8.ValidString(got) {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Tagged people are stored as numbers. A search result shows their names, like the chat does.
+func TestNamesInSearchResults(t *testing.T) {
+	m := msgRow{Text: "ask @12345 or @999", Mentions: []string{"12345@lid"}, MentionNames: map[string]string{"12345": "Ram"}}
+	if got := textWithNames(m); got != "ask @Ram or @999" {
+		t.Fatal(got)
 	}
 }
 

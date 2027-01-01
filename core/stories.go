@@ -20,7 +20,7 @@ const (
 
 func handleStory(ctx context.Context, v *events.Message) {
 	m, ok := rowFromEvent(v)
-	if !ok {
+	if !ok || m.Kind == "unsupported" { // the story viewer has nothing to show for a placeholder
 		return
 	}
 	m.Chat = statusChat

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 type replyKey struct{}
@@ -18,18 +19,9 @@ func replyFrom(ctx context.Context) string {
 	return id
 }
 
-// setContext attaches reply/mention context to whichever kind of message msg carries.
+// setContext attaches reply/mention/forward context to whichever kind of message msg carries.
 func setContext(msg *waE2E.Message, ci *waE2E.ContextInfo) {
-	switch {
-	case msg.GetImageMessage() != nil:
-		msg.ImageMessage.ContextInfo = ci
-	case msg.GetVideoMessage() != nil:
-		msg.VideoMessage.ContextInfo = ci
-	case msg.GetStickerMessage() != nil:
-		msg.StickerMessage.ContextInfo = ci
-	case msg.GetAudioMessage() != nil:
-		msg.AudioMessage.ContextInfo = ci
-	case msg.GetDocumentMessage() != nil:
-		msg.DocumentMessage.ContextInfo = ci
+	if part, field := contextField(msg); field != nil {
+		part.Set(field, protoreflect.ValueOfMessage(ci.ProtoReflect()))
 	}
 }

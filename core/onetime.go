@@ -28,5 +28,6 @@ func handleUnavailable(ctx context.Context, v *events.UndecryptableMessage) {
 		return
 	}
 	resolveName(ctx, v.Info.Chat, v.Info.PushName, v.Info.IsFromMe)
+	takePhoneFlags(ctx)
 	emitMessage(m)
 }

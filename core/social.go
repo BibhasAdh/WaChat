@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -83,6 +85,10 @@ func pollOf(m *waE2E.Message) *waE2E.PollCreationMessage {
 		return m.GetPollCreationMessageV2()
 	case m.GetPollCreationMessageV3() != nil:
 		return m.GetPollCreationMessageV3()
+	case m.GetPollCreationMessageV5() != nil: // (V4 is an envelope around one of the others)
+		return m.GetPollCreationMessageV5()
+	case m.GetPollCreationMessageV6() != nil:
+		return m.GetPollCreationMessageV6()
 	}
 	return nil
 }
@@ -274,6 +280,11 @@ type searchHit struct {
 	TS int64  `json:"ts"`
 }
 
+// containing is the LIKE pattern (ESCAPE '\') for texts that contain q.
+func containing(q string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+}
+
 // searchMessages finds messages of a chat whose text (or voice-note transcript) contains q, newest first.
 func searchMessages(chat, q string, limit int) []searchHit {
 	q = strings.TrimSpace(q)
@@ -281,7 +292,7 @@ func searchMessages(chat, q string, limit int) []searchHit {
 	if chat == "" || q == "" {
 		return out
 	}
-	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+	like := containing(q)
 	rows, err := db.Query(`SELECT id,ts FROM messages WHERE chat=? AND (text LIKE ? ESCAPE '\' OR
   EXISTS(SELECT 1 FROM transcripts t WHERE t.chat=messages.chat AND t.id=messages.id AND t.text LIKE ? ESCAPE '\'))
 ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, like, like, limit)
@@ -294,6 +305,94 @@ ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, like, like, limit)
 		if rows.Scan(&h.ID, &h.TS) == nil {
 			out = append(out, h)
 		}
+	}
+	return out
+}
+
+// ---- search in all chats ----
+
+type globalHit struct {
+	ID       string `json:"id"`
+	Chat     string `json:"chat"`
+	TS       int64  `json:"ts"`
+	Sender   string `json:"sender"`
+	PushName string `json:"push_name"`
+	FromMe   bool   `json:"from_me"`
+	Kind     string `json:"kind"`
+	Text     string `json:"text"` // the part of the message around the match
+}
+
+// searchEverywhere finds messages (or their transcripts) that contain q in all chats, or in all channels, newest first.
+func searchEverywhere(ctx context.Context, q string, channels bool, limit int) []globalHit {
+	q = strings.TrimSpace(q)
+	out := []globalHit{}
+	if q == "" {
+		return out
+	}
+	rows, err := db.Query(`SELECT m.id,m.chat,m.ts,m.sender,m.push_name,m.from_me,m.kind,
+  CASE WHEN m.text LIKE ?1 ESCAPE '\' THEN m.text ELSE COALESCE(t.text,'') END, COALESCE(m.mentions,'')
+FROM messages m LEFT JOIN transcripts t ON t.chat=m.chat AND t.id=m.id
+WHERE m.chat<>?2 AND (m.chat LIKE '%@newsletter')=?3 AND (m.text LIKE ?1 ESCAPE '\' OR t.text LIKE ?1 ESCAPE '\')
+ORDER BY m.ts DESC, m.rowid DESC LIMIT ?4`, containing(q), statusChat, channels, limit)
+	if err != nil {
+		return out
+	}
+	tagged := map[int]msgRow{}
+	for rows.Next() {
+		var h globalHit
+		var mentions string
+		if rows.Scan(&h.ID, &h.Chat, &h.TS, &h.Sender, &h.PushName, &h.FromMe, &h.Kind, &h.Text, &mentions) == nil {
+			if mentions != "" {
+				m := msgRow{Text: h.Text}
+				_ = json.Unmarshal([]byte(mentions), &m.Mentions)
+				tagged[len(out)] = m
+			}
+			out = append(out, h)
+		}
+	}
+	rows.Close()
+	for i, m := range tagged {
+		fillMentionNames(ctx, &m)
+		out[i].Text = textWithNames(m)
+	}
+	for i := range out {
+		out[i].Text = snippet(out[i].Text, q)
+	}
+	return out
+}
+
+// textWithNames is a message's text with the numbers of tagged people replaced by their names.
+func textWithNames(m msgRow) string {
+	text := m.Text
+	for user, name := range m.MentionNames {
+		text = strings.ReplaceAll(text, "@"+user, "@"+name)
+	}
+	return text
+}
+
+// snippet returns the part of text around the first match of q, on one line.
+func snippet(text, q string) string {
+	const before, length = 30, 160
+	oneLine := func(s string) []rune { return []rune(strings.Join(strings.Fields(s), " ")) }
+	lower := func(rs []rune) string { // rune by rune, so that positions stay the same
+		low := make([]rune, len(rs))
+		for i, r := range rs {
+			low[i] = unicode.ToLower(r)
+		}
+		return string(low)
+	}
+	rs := oneLine(text)
+	start := 0
+	if head, _, found := strings.Cut(lower(rs), lower(oneLine(q))); found {
+		start = max(0, utf8.RuneCountInString(head)-before)
+	}
+	end := min(len(rs), start+length)
+	out := string(rs[start:end])
+	if start > 0 {
+		out = "\u2026" + out
+	}
+	if end < len(rs) {
+		out += "\u2026"
 	}
 	return out
 }

@@ -558,7 +558,7 @@ func channelCommand(ctx context.Context, c command) (map[string]any, error) {
 // channelRefuses explains why a command cannot be used in a channel (nil: it can).
 func channelRefuses(c command) error {
 	switch c.Cmd {
-	case "send_file", "send_sticker", "send_gif", "send_voice", "send_voice_opus", "send_image_data", "send_poll":
+	case "send_file", "send_sticker", "send_gif", "send_voice", "send_voice_opus", "send_image_data", "send_poll", "forward":
 		if isChannel(c.To) {
 			return errors.New("only text can be posted to a channel from here")
 		}

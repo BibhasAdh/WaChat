@@ -76,14 +76,17 @@ func mergeChatsWith(canon func(string) string) []string {
 			`DELETE FROM receipts WHERE chat=?2`,
 			`UPDATE OR IGNORE transcripts SET chat=? WHERE chat=?`,
 			`DELETE FROM transcripts WHERE chat=?2`,
+			`UPDATE OR REPLACE flag_sync SET chat=? WHERE chat=?`,
 		} {
 			_, _ = tx.Exec(q, target, pn)
 		}
 		_, _ = tx.Exec(`INSERT OR IGNORE INTO chats(jid,name,last_text,last_ts,unread) VALUES(?,'','',0,0)`, target)
 		_, _ = tx.Exec(`UPDATE chats SET
-  name = CASE WHEN name='' THEN COALESCE((SELECT name FROM chats WHERE jid=?2),'') ELSE name END,
-  unread = unread + COALESCE((SELECT unread FROM chats WHERE jid=?2),0)
-  WHERE jid=?1`, target, pn)
+  name = CASE WHEN chats.name='' THEN old.name ELSE chats.name END,
+  unread = chats.unread + old.unread,
+  archived = MAX(chats.archived, old.archived), pinned = MAX(chats.pinned, old.pinned),
+  muted_until = CASE WHEN chats.muted_until=0 THEN old.muted_until ELSE chats.muted_until END
+  FROM (SELECT * FROM chats WHERE jid=?2) old WHERE chats.jid=?1`, target, pn)
 		_, _ = tx.Exec(`DELETE FROM chats WHERE jid=?`, pn)
 		if tx.Commit() != nil {
 			continue

@@ -8,10 +8,12 @@ import (
 	"os"
 	"time"
 
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func runCommand(ctx context.Context, c command) {
@@ -116,8 +118,11 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, nil)
-	case "archive_chat":
-		archiveChat(c.Chat, c.Value)
+	case "archive_chat", "pin_chat", "mute_chat":
+		if err := flagCommand(ctx, c); err != nil {
+			fail(err)
+			return
+		}
 		reply(true, nil)
 	case "delete_chat":
 		if c.Chat == "" || c.Chat == statusChat {
@@ -312,8 +317,30 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"options": idx})
+	case "forward":
+		to, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		m, err := forwardMessage(ctx, c.Chat, c.MsgID, to)
+		if err != nil {
+			fail(err)
+			return
+		}
+		fillMentionNames(ctx, &m)
+		reply(true, map[string]any{"message": m})
+	case "join_group":
+		group, name, joined, err := joinFromInvite(ctx, c.Chat, c.MsgID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"jid": group.String(), "name": name, "joined": joined})
 	case "search_msgs":
 		reply(true, map[string]any{"hits": searchMessages(c.Chat, c.Query, 500)})
+	case "search_all": // Value: in channels instead of chats
+		reply(true, map[string]any{"hits": searchEverywhere(ctx, c.Query, c.Value, 50)})
 	case "stories":
 		reply(true, map[string]any{"groups": listStories(ctx)})
 	case "stats":
@@ -469,23 +496,30 @@ func emitMessage(m msgRow) {
 	}{"message", m})
 }
 
-// contextOf returns the reply context of whichever message type carries it.
+// contextField finds the part of a message that carries its context (what it replies to, whom it tags, whether it was
+// forwarded). Nearly every kind has one, always under the same name.
+func contextField(m *waE2E.Message) (part protoreflect.Message, field protoreflect.FieldDescriptor) {
+	m.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if fd.Message() == nil {
+			return true
+		}
+		if f := fd.Message().Fields().ByName("contextInfo"); f != nil {
+			part, field = v.Message(), f
+			return false
+		}
+		return true
+	})
+	return part, field
+}
+
+// contextOf returns the context of a message, or nil if it has none.
 func contextOf(m *waE2E.Message) *waE2E.ContextInfo {
-	switch {
-	case m.GetExtendedTextMessage() != nil:
-		return m.GetExtendedTextMessage().GetContextInfo()
-	case m.GetImageMessage() != nil:
-		return m.GetImageMessage().GetContextInfo()
-	case m.GetVideoMessage() != nil:
-		return m.GetVideoMessage().GetContextInfo()
-	case m.GetStickerMessage() != nil:
-		return m.GetStickerMessage().GetContextInfo()
-	case m.GetAudioMessage() != nil:
-		return m.GetAudioMessage().GetContextInfo()
-	case m.GetDocumentMessage() != nil:
-		return m.GetDocumentMessage().GetContextInfo()
+	part, field := contextField(m)
+	if field == nil || !part.Has(field) {
+		return nil
 	}
-	return nil
+	ci, _ := part.Get(field).Message().Interface().(*waE2E.ContextInfo)
+	return ci
 }
 
 // replyOf extracts the quoted-message preview from an incoming message, if it is a reply.
@@ -566,23 +600,11 @@ func addQuote(ctx context.Context, ci *waE2E.ContextInfo, chat types.JID, quoted
 			if fromMe {
 				participant = ownParticipant(ctx, chat)
 			}
-			quoted := &waE2E.Message{Conversation: proto.String(qtext)}
-			if len(raw) > 0 { // embed the original media message so the recipient sees its thumbnail
-				if dm, err := downloadable(kind, raw); err == nil {
-					switch v := dm.(type) {
-					case *waE2E.ImageMessage:
-						quoted = &waE2E.Message{ImageMessage: v}
-					case *waE2E.VideoMessage:
-						quoted = &waE2E.Message{VideoMessage: v}
-					case *waE2E.StickerMessage:
-						quoted = &waE2E.Message{StickerMessage: v}
-					case *waE2E.AudioMessage:
-						quoted = &waE2E.Message{AudioMessage: v}
-					case *waE2E.DocumentMessage:
-						quoted = &waE2E.Message{DocumentMessage: v}
-					}
-				}
+			text := qtext
+			if text == "" { // the recipient should see what it was, even if we cannot pass on the original
+				text = preview(msgRow{Kind: kind})
 			}
+			quoted, _ := storedContent(kind, text, raw) // with the original media the recipient sees its thumbnail
 			ci.StanzaID, ci.Participant, ci.QuotedMessage = proto.String(quotedID), proto.String(participant), quoted
 			info = &replyInfo{ID: quotedID, Sender: participant, Kind: kind, Text: qtext}
 		}
@@ -616,7 +638,7 @@ func fillMentionNames(ctx context.Context, m *msgRow) {
 }
 
 // extract returns the displayable kind, caption/text and media info. An empty kind means
-// "not a chat message" (reactions, protocol/key-distribution messages and so on) and is dropped.
+// "not a chat message" (reactions, protocol/key-distribution messages and so on, see silentFields) and is dropped.
 func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw []byte) {
 	mk := func(sub proto.Message) []byte { b, _ := proto.Marshal(sub); return b }
 	switch {
@@ -637,9 +659,12 @@ func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw [
 	case m.GetImageMessage() != nil:
 		i := m.GetImageMessage()
 		return "image", i.GetCaption(), &mediaMeta{Mime: i.GetMimetype(), W: int(i.GetWidth()), H: int(i.GetHeight()), Size: i.GetFileLength()}, i.GetJPEGThumbnail(), mk(i)
-	case m.GetVideoMessage() != nil:
-		v := m.GetVideoMessage()
-		return "video", v.GetCaption(), &mediaMeta{Mime: v.GetMimetype(), W: int(v.GetWidth()), H: int(v.GetHeight()), Dur: int(v.GetSeconds()), Gif: v.GetGifPlayback(), Size: v.GetFileLength()}, v.GetJPEGThumbnail(), mk(v)
+	case m.GetVideoMessage() != nil || m.GetPtvMessage() != nil:
+		v, note := m.GetVideoMessage(), false
+		if v == nil {
+			v, note = m.GetPtvMessage(), true
+		}
+		return "video", v.GetCaption(), &mediaMeta{Mime: v.GetMimetype(), W: int(v.GetWidth()), H: int(v.GetHeight()), Dur: int(v.GetSeconds()), Gif: v.GetGifPlayback(), Size: v.GetFileLength(), Note: note}, v.GetJPEGThumbnail(), mk(v)
 	case m.GetAudioMessage() != nil:
 		a := m.GetAudioMessage()
 		return "audio", "", &mediaMeta{Mime: a.GetMimetype(), Dur: int(a.GetSeconds()), Size: a.GetFileLength()}, nil, mk(a)
@@ -647,7 +672,7 @@ func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw [
 		d := m.GetDocumentMessage()
 		return "document", d.GetCaption(), &mediaMeta{Mime: d.GetMimetype(), Name: d.GetFileName(), Size: d.GetFileLength()}, d.GetJPEGThumbnail(), mk(d)
 	}
-	return "", "", nil, nil, nil
+	return extractOther(m)
 }
 
 // resolveName fills in a chat's display name from group info, saved contacts or the sender's push name.
@@ -724,7 +749,11 @@ func handleEvent(ctx context.Context, evt any) {
 		go syncChannels(ctx)
 		go func() { // the phone-number <-> @lid map can fill in after startup
 			if gone := mergeTwinChats(ctx); len(gone) > 0 {
-				emit(map[string]any{"type": "chats_merged", "gone": gone})
+				moved := map[string]string{}
+				for _, pn := range gone {
+					moved[pn] = canonString(ctx, pn)
+				}
+				emit(map[string]any{"type": "chats_merged", "gone": gone, "moved": moved})
 			}
 		}()
 	case *events.Disconnected:
@@ -745,6 +774,20 @@ func handleEvent(ctx context.Context, evt any) {
 		handleHistory(v)
 	case *events.Receipt:
 		handleReceipt(v)
+	case *events.MarkChatAsRead:
+		handleMarkRead(ctx, v)
+	case *events.Mute:
+		handlePhoneFlag(ctx, v.JID, flagMute, muteValue(v.Action), v.Timestamp)
+	case *events.Pin:
+		handlePhoneFlag(ctx, v.JID, flagPin, onOff(v.Action.GetPinned(), max(1, v.Timestamp.Unix())), v.Timestamp)
+	case *events.Archive:
+		handlePhoneFlag(ctx, v.JID, flagArchive, onOff(v.Action.GetArchived(), 1), v.Timestamp)
+	case *events.AppStateSyncComplete:
+		if v.Name == appstate.WAPatchRegularLow || v.Name == appstate.WAPatchRegularHigh {
+			retakePhoneFlags(ctx)
+		}
+	case *events.OfflineSyncCompleted: // by now we know what the phone did while we were away
+		go pushFlags(ctx, false)
 	case *events.Picture:
 		handlePicture(v)
 	case *events.ChatPresence:
@@ -790,6 +833,7 @@ func handleEvent(ctx context.Context, evt any) {
 			return
 		}
 		fillMentionNames(ctx, &m)
+		takePhoneFlags(ctx)
 		emitMessage(m)
 		// Looking up a name can take a network round trip. Do it after the message went out, so a slow lookup
 		// never holds back the messages behind it.
@@ -830,6 +874,10 @@ func isSelf(j types.JID) bool {
 
 // handleReceipt records delivered/read receipts for messages we sent and tells the UI the new totals.
 func handleReceipt(v *events.Receipt) {
+	if v.IsFromMe || isSelf(v.Sender) {
+		handleOwnReceipt(context.Background(), v)
+		return
+	}
 	var typ string
 	switch v.Type {
 	case types.ReceiptTypeDelivered:
@@ -837,10 +885,7 @@ func handleReceipt(v *events.Receipt) {
 	case types.ReceiptTypeRead, types.ReceiptTypePlayed:
 		typ = "read"
 	default:
-		return // read-self, retry, etc.
-	}
-	if v.IsFromMe || isSelf(v.Sender) { // our own other devices
-		return
+		return // retry, etc.
 	}
 	chat := v.Chat.String()
 	user := v.Sender.ToNonAD().String()
@@ -945,10 +990,12 @@ func rowFromEvent(v *events.Message) (msgRow, bool) {
 		PushName: v.Info.PushName, FromMe: v.Info.IsFromMe, IsGroup: v.Info.IsGroup,
 		TS: v.Info.Timestamp.Unix(), Kind: kind, Text: text, Media: meta, thumb: thumb, raw: raw, Reply: replyOf(v.Message), Mentions: mentionsOf(v.Message),
 	}
-	if !v.Info.IsGroup && v.Info.Chat.Server != types.NewsletterServer {
-		if ci := contextOf(v.Message); ci != nil {
-			noteEphemeral(v.Info.Chat.String(), ci.GetExpiration())
-		}
+	ci := contextOf(v.Message)
+	if ci.GetIsForwarded() {
+		m.Forwarded = max(1, int(ci.GetForwardingScore()))
+	}
+	if !v.Info.IsGroup && v.Info.Chat.Server != types.NewsletterServer && ci != nil {
+		noteEphemeral(v.Info.Chat.String(), ci.GetExpiration())
 	}
 	return m, true
 }

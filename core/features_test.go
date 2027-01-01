@@ -26,7 +26,7 @@ func seedChat(t *testing.T, jid string, n int) {
 func TestArchiveChat(t *testing.T) {
 	openTestDB(t)
 	seedChat(t, "a@s.whatsapp.net", 2)
-	archiveChat("a@s.whatsapp.net", true)
+	putFlag("a@s.whatsapp.net", flagArchive, 1)
 	got := listChats()
 	if len(got) != 1 || got[0]["archived"] != true {
 		t.Fatalf("chat should be listed and archived: %v", got)
@@ -35,7 +35,7 @@ func TestArchiveChat(t *testing.T) {
 	if listChats()[0]["archived"] != true {
 		t.Fatal("a new message must not un-archive the chat")
 	}
-	archiveChat("a@s.whatsapp.net", false)
+	putFlag("a@s.whatsapp.net", flagArchive, 0)
 	if listChats()[0]["archived"] != false {
 		t.Fatal("unarchive did not work")
 	}
@@ -47,7 +47,7 @@ func TestDeleteChatLocal(t *testing.T) {
 	seedChat(t, "a@s.whatsapp.net", 3)
 	seedChat(t, "b@s.whatsapp.net", 1)
 	saveReceipt("a@s.whatsapp.net", "a@s.whatsapp.neta", "x@s.whatsapp.net", "read", 1)
-	archiveChat("a@s.whatsapp.net", true)
+	putFlag("a@s.whatsapp.net", flagArchive, 1)
 	deleteChatLocal("a@s.whatsapp.net")
 	for _, c := range listChats() {
 		if c["jid"] == "a@s.whatsapp.net" {

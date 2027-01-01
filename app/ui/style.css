@@ -470,11 +470,12 @@ main{position:relative}
 .rbtn.dbtn:hover{background:#ff453acc;color:#fff}
 /* right-click actions: slide out sideways from under the bubble */
 .rbtn{display:none!important}
-.mact{position:absolute;top:50%;z-index:-1;display:flex;gap:6px;opacity:0;visibility:hidden;pointer-events:none;
-  transition:transform .22s cubic-bezier(.2,.9,.3,1.2),opacity .16s,visibility 0s .22s}
+/* (closed it has no height: a tall stack beside the last bubble would make the list scroll, which closes it again) */
+.mact{position:absolute;top:50%;z-index:-1;display:flex;gap:6px;max-height:0;overflow:hidden;opacity:0;visibility:hidden;pointer-events:none;
+  transition:transform .22s cubic-bezier(.2,.9,.3,1.2),opacity .16s,visibility 0s .22s,max-height 0s .22s}
 .m.me .mact{right:calc(100% + 8px);transform:translate(40px,-50%) scale(.85);transform-origin:right center}
 .m:not(.me) .mact{left:calc(100% + 8px);transform:translate(-40px,-50%) scale(.85);transform-origin:left center}
-.m.acts .mact{opacity:1;visibility:visible;pointer-events:auto;transform:translate(0,-50%) scale(1);transition:transform .22s cubic-bezier(.2,.9,.3,1.2),opacity .16s,visibility 0s}
+.m.acts .mact{max-height:600px;overflow:visible;opacity:1;visibility:visible;pointer-events:auto;transform:translate(0,-50%) scale(1);transition:transform .22s cubic-bezier(.2,.9,.3,1.2),opacity .16s,visibility 0s}
 .m.acts{z-index:5}
 .abtn{display:flex;align-items:center;gap:6px;height:34px;padding:0 13px 0 11px!important;min-height:0!important;border-radius:999px!important;border:0;white-space:nowrap;
   background:#2a2a30e6;color:#fff;font-size:13px;font-weight:600;box-shadow:0 4px 14px #0006,inset 0 1px 0 #ffffff26!important;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
@@ -1019,11 +1020,10 @@ main[data-freak] #msgs::-webkit-scrollbar-thumb{background:#ff3355aa}
 .gifbox .giftag{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:999px;background:#000a;color:#fff;font-size:10.5px;font-weight:700;letter-spacing:.06em;pointer-events:none}
 .gifbox.gifbad::after{content:"GIF unavailable";position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font-size:12px}
 /* right-click actions stack vertically beside the bubble; --sy nudges them back inside the chat when the bubble is near an edge */
-.mact{flex-direction:column;gap:6px;--sy:0px}
-.m.me .mact{align-items:flex-end;transform:translate(40px,calc(-50% + var(--sy))) scale(.85)}
-.m:not(.me) .mact{align-items:flex-start;transform:translate(-40px,calc(-50% + var(--sy))) scale(.85)}
-.m.acts .mact{transform:translate(0,calc(-50% + var(--sy))) scale(1)}
-.mact .abtn{width:max-content}
+.mact{flex-direction:column;gap:6px;--sy:0px;margin-top:var(--sy)}
+.m.me .mact{align-items:flex-end}
+.m:not(.me) .mact{align-items:flex-start}
+.mact .abtn{flex:none;width:max-content}
 /* update notice */
 #tb-update{position:relative;color:var(--acc)}
 #tb-update .tbadge{position:absolute;top:7px;right:7px;width:9px;height:9px;min-width:0;padding:0;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px var(--panel);animation:updpulse 1.8s ease-in-out infinite}
@@ -1314,3 +1314,59 @@ html[data-side="off"] .chanadd{display:none}
 .cscount{font-size:12px;opacity:.7;white-space:nowrap;min-width:64px;text-align:center}
 .csbar .icon{width:32px;height:32px;font-size:12px}
 mark.csm{background:#ffd43b;color:#000;border-radius:3px;padding:0 1px}
+
+/* ---- chat list: pinned and muted chats, drafts ---- */
+.chat .cflags{flex:none;display:flex;align-items:center;gap:4px;margin-left:auto;padding-left:8px;color:var(--dim)}
+.chat .cflags:empty{display:none}
+.chat .cflags:not(:empty)+.badge{margin-left:6px}
+.chat .draft{color:var(--acc);font-weight:600}
+html[data-side="off"] .chat .cflags,html[data-side="off"] .chat.hit{display:none}
+
+/* messages found by the search box */
+.chat.hit{align-items:flex-start;gap:10px;padding:8px 12px}
+.hit .av{width:34px;height:34px;margin-top:2px;font-size:14px}
+.hit .n small{flex:none;margin-left:8px;color:var(--dim);font-size:11.5px;font-weight:400}
+.chat.hit .p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-size:13px;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
+
+/* ---- forwarded messages, and choosing where to forward to ---- */
+.fwd{margin-bottom:3px;color:var(--dim);font-size:11.5px;font-style:italic;line-height:1.3}
+.m.me .fwd{color:inherit;opacity:.7}
+.m.media .fwd{padding:3px 8px 0}
+.fwlist{max-height:min(46vh,380px);margin:10px 0 12px}
+.fwlist .mitem{width:100%;min-height:0!important;padding:7px 8px!important;background:none;box-shadow:none!important;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.fwlist .mitem:hover{background:#8882}
+.fwlist .mitem .nm{cursor:inherit}
+.fwchk{flex:none;display:grid;place-items:center;width:22px;height:22px;border:2px solid color-mix(in srgb,var(--text) 35%,transparent);border-radius:50%;color:transparent;font-size:12px;line-height:1}
+.mitem.on .fwchk{border-color:var(--acc);background:var(--acc);color:var(--ink)}
+.fwnote{margin:10px 2px 0;font-size:12.5px}
+.psend{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.psend:disabled{opacity:.45;cursor:default}
+
+/* ---- cards in a chat: places, contacts, events, invites, and what cannot be shown here ---- */
+.m.carded{width:300px;max-width:min(300px,80%);padding:11px 13px}
+.mcard{white-space:normal}
+.mctop{display:flex;align-items:center;gap:11px}
+.mcic,.mctop .av{flex:none;width:40px;height:40px;font-size:18px}
+.mcic{display:grid;place-items:center;border-radius:50%;background:color-mix(in srgb,var(--acc) 20%,transparent)}
+.mctx{min-width:0}
+.mctx b{display:block;font-size:14px;line-height:1.3;white-space:pre-line;overflow-wrap:anywhere}
+.mctx small{display:block;margin-top:2px;color:var(--dim);font-size:12px;line-height:1.35;white-space:pre-line;overflow-wrap:anywhere}
+.m.me .mctx small{color:inherit;opacity:.72}
+.mcdesc{max-height:180px;margin-top:9px;overflow-y:auto;font-size:13px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
+.m .mcmap{width:100%;max-height:150px;margin-bottom:10px;border-radius:12px;object-fit:cover;cursor:pointer}
+.mcbtns{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;white-space:normal}
+.m.media>.mcbtns{margin:6px 5px 5px}
+.mcbtn{flex:none;max-width:100%;height:30px;min-height:0!important;padding:0 13px!important;border:0;border-radius:999px;background:color-mix(in srgb,var(--acc) 24%,transparent);box-shadow:none!important;color:inherit;font-family:inherit;font-size:12.5px!important;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;transition:background .15s}
+.mcbtn:hover:not(:disabled){background:color-mix(in srgb,var(--acc) 42%,transparent)}
+.mcbtn:disabled{background:color-mix(in srgb,var(--text) 10%,transparent);cursor:default;opacity:.65}
+.mcnote{font-size:12px;opacity:.7}
+.mcrow{display:flex;align-items:center;gap:6px;margin-top:9px;font-size:13px}
+.mcrow span{flex:1;min-width:0;overflow-wrap:anywhere}
+.mcards .mcard+.mcard{margin-top:11px;padding-top:11px;border-top:1px solid color-mix(in srgb,var(--text) 14%,transparent)}
+.mcard.off .mctx b{opacity:.7;text-decoration:line-through}
+
+/* round video notes */
+.m.media.vnote{padding:0;background:none!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.m.media.vnote .box{width:200px;height:200px;border-radius:50%}
+.m.media.vnote .box>video,.m.media.vnote .box>img{width:100%;height:100%;border-radius:50%;object-fit:cover}
+.m.vnote .play{font-size:26px;pointer-events:none}
