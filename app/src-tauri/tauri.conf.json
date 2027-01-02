@@ -11,6 +11,7 @@
     "windows": [
       {
         "title": "WaChat",
+        "visible": false,
         "decorations": false,
         "shadow": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",

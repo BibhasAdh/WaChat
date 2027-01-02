@@ -60,8 +60,6 @@ button{border:0;border-radius:8px;padding:0 16px;background:var(--acc);color:var
 .toast{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);background:#000c;color:#fff;padding:8px 14px;border-radius:8px}
 main{position:relative}
 .drop{position:fixed;inset:0;display:grid;place-items:center;background:#000a;color:#fff;font-size:24px;z-index:9}
-.lb{position:fixed;inset:0;background:#000d;display:grid;place-items:center;z-index:10;cursor:zoom-out}
-.lb img{max-width:95vw;max-height:95vh;object-fit:contain}
 .m.pending{opacity:.55}
 aside{display:flex;flex-direction:column}
 #chats{flex:1;overflow-y:auto}

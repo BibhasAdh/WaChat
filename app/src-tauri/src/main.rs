@@ -71,6 +71,54 @@ fn set_close_hides(hide: bool) {
     CLOSE_HIDES.store(hide, Ordering::Relaxed);
 }
 
+/// Start with Windows: an entry in the "Run" list of this Windows account, which opens the app straight to the tray.
+#[cfg(windows)]
+mod autostart {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
+
+    const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    const NAME: PCWSTR = w!("WaChat");
+
+    pub fn get() -> bool {
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
+    }
+
+    pub fn set(on: bool) -> Result<(), String> {
+        let result = if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let line: Vec<u16> = HSTRING::from(format!("\"{}\" {}", exe.display(), super::HIDDEN)).iter().copied().chain([0]).collect();
+            unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(line.as_ptr().cast()), (line.len() * 2) as u32) }
+        } else {
+            match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME) } {
+                ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
+                other => other,
+            }
+        };
+        result.ok().map_err(|e| e.message())
+    }
+}
+
+/// Command-line switch: stay in the tray instead of opening the window.
+const HIDDEN: &str = "--hidden";
+
+#[tauri::command]
+fn get_autostart() -> bool {
+    #[cfg(windows)]
+    return autostart::get();
+    #[cfg(not(windows))]
+    false
+}
+
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    return autostart::set(on);
+    #[cfg(not(windows))]
+    Err(format!("not available on this system ({on})"))
+}
+
 /// Show a native toast. Clicking it brings the window forward and tells the UI which chat it was for.
 #[tauri::command]
 fn notify(title: String, body: String, chat: String, app: AppHandle) {
@@ -267,7 +315,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(Core { stdin: Mutex::new(None), child: Mutex::new(None) })
         .manage(Toast { ready: AtomicBool::new(false), queue: Mutex::new(Vec::new()), corner: Mutex::new("br".into()) })
-        .invoke_handler(tauri::generate_handler![core_send, set_unread, set_close_hides, notify, toast_show, toast_ready, toast_resize, toast_close, toast_action, open_url])
+        .invoke_handler(tauri::generate_handler![core_send, set_unread, set_close_hides, notify, toast_show, toast_ready, toast_resize, toast_close, toast_action, open_url, get_autostart, set_autostart])
         .setup(|app| {
             let mut cmd = Command::new(core_path());
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
@@ -317,6 +365,10 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            if !std::env::args().any(|a| a == HIDDEN) {
+                show_main(app.handle());
+            }
             Ok(())
         })
         // Closing hides the window to the tray (so messages keep arriving) unless the user chose to quit.

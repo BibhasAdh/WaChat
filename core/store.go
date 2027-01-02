@@ -1,9 +1,10 @@
 package main
 
 import (
+	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,11 @@ CREATE TABLE IF NOT EXISTS reactions(
 CREATE TABLE IF NOT EXISTS poll_votes(
   chat TEXT NOT NULL, poll_id TEXT NOT NULL, voter TEXT NOT NULL, options TEXT NOT NULL, ts INTEGER NOT NULL,
   PRIMARY KEY(chat, poll_id, voter));
+CREATE TABLE IF NOT EXISTS star_sync(chat TEXT NOT NULL, id TEXT NOT NULL, value INTEGER NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat, id));
+CREATE TABLE IF NOT EXISTS scheduled(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, text TEXT NOT NULL, mentions TEXT NOT NULL, url TEXT NOT NULL,
+  ts INTEGER NOT NULL, msg_id TEXT NOT NULL, problem TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS motion(chat TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, raw BLOB NOT NULL, PRIMARY KEY(chat, id));
 CREATE TABLE IF NOT EXISTS channels(
   jid TEXT PRIMARY KEY, name TEXT NOT NULL, descr TEXT NOT NULL, subs INTEGER NOT NULL, verified INTEGER NOT NULL,
   muted INTEGER NOT NULL, admin INTEGER NOT NULL, invite TEXT NOT NULL, reactions INTEGER NOT NULL,
@@ -57,7 +63,7 @@ CREATE TABLE IF NOT EXISTS flag_sync(
 	// Columns added after v0; ignore "duplicate column" on already-migrated databases.
 	for _, col := range []string{"meta TEXT", "raw BLOB", "thumb BLOB", "reply TEXT", "mentions TEXT", "seen INTEGER NOT NULL DEFAULT 1", "edited INTEGER NOT NULL DEFAULT 0",
 		"server_id INTEGER NOT NULL DEFAULT 0", "views INTEGER NOT NULL DEFAULT 0", "rx_counts TEXT", // these three: channel posts
-		"fwd INTEGER NOT NULL DEFAULT 0"} {
+		"fwd INTEGER NOT NULL DEFAULT 0", "starred INTEGER NOT NULL DEFAULT 0"} {
 		if _, e := db.Exec("ALTER TABLE messages ADD COLUMN " + col); e != nil && !strings.Contains(e.Error(), "duplicate column") {
 			return e
 		}
@@ -77,6 +83,7 @@ type replyInfo struct {
 	Sender string `json:"sender"`
 	Kind   string `json:"kind"`
 	Text   string `json:"text"`
+	Story  bool   `json:"story,omitempty"` // it quotes a story, not a message of the chat
 }
 
 // mediaMeta is what the UI needs to lay out and label a media message.
@@ -106,6 +113,8 @@ type mediaMeta struct {
 	Cards    []contactCard `json:"cards,omitempty"`   // shared contacts
 	Buttons  []msgButton   `json:"buttons,omitempty"` // under a business message
 	What     string        `json:"what,omitempty"`    // what a placeholder stands for
+	Preview  *linkPreview  `json:"preview,omitempty"` // of the link in a text
+	Bg       string        `json:"bg,omitempty"`      // background of a text story, as #rrggbb
 }
 
 type msgRow struct {
@@ -134,6 +143,8 @@ type msgRow struct {
 	Views        int               `json:"views,omitempty"`         // channel posts: how many people saw it
 	RxCounts     map[string]int    `json:"rx_counts,omitempty"`     // channel posts: emoji -> how many used it
 	Forwarded    int               `json:"fwd,omitempty"`           // how many times it was forwarded on its way here
+	Starred      bool              `json:"starred,omitempty"`
+	Motion       bool              `json:"motion,omitempty"` // a live photo: an image with a clip (see motion.go)
 	thumb        []byte            // inline JPEG preview, sent to the UI as a data URI
 	raw          []byte            // marshaled WhatsApp media message, needed to download later
 }
@@ -215,8 +226,8 @@ func saveMessageAs(m msgRow, live bool) (bool, error) {
 		b, _ := json.Marshal(m.Mentions)
 		mentions = string(b)
 	}
-	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen,server_id,views,rx_counts,fwd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen, m.ServerID, m.Views, rxJSON(m.RxCounts), m.Forwarded)
+	res, err := db.Exec(`INSERT OR IGNORE INTO messages(id,chat,sender,push_name,from_me,ts,kind,text,meta,raw,thumb,reply,mentions,seen,server_id,views,rx_counts,fwd,starred) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Chat, m.Sender, m.PushName, m.FromMe, m.TS, m.Kind, m.Text, meta, m.raw, m.thumb, reply, mentions, seen, m.ServerID, m.Views, rxJSON(m.RxCounts), m.Forwarded, m.Starred)
 	if err != nil {
 		return false, err
 	}
@@ -291,13 +302,21 @@ func listMessages(chat string, limit int, before int64) []msgRow {
 	if before == 0 {
 		before = 1 << 62
 	}
-	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,views,rx_counts,fwd,
+	out := queryMessages(`WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit)
+	slices.Reverse(out)
+	attachSocial(chat, out)
+	attachMotion(context.Background(), chat, out)
+	return out
+}
+
+// queryMessages loads the messages that tail (WHERE, ORDER BY, LIMIT) selects, without reactions and votes.
+func queryMessages(tail string, args ...any) []msgRow {
+	rows, err := db.Query(`SELECT id,chat,sender,push_name,from_me,ts,kind,text,meta,thumb,reply,mentions,edited,views,rx_counts,fwd,starred,
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id),
   (SELECT COUNT(*) FROM receipts r WHERE r.chat=messages.chat AND r.msg_id=messages.id AND r.type='read')
-FROM messages
-WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit)
+FROM messages `+tail, args...)
 	if err != nil {
-		return nil
+		return []msgRow{}
 	}
 	defer rows.Close()
 	out := []msgRow{}
@@ -305,7 +324,7 @@ WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit
 		var m msgRow
 		var meta, reply, mentions, rx sql.NullString
 		var thumb []byte
-		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Views, &rx, &m.Forwarded, &m.Delivered, &m.Read) == nil {
+		if rows.Scan(&m.ID, &m.Chat, &m.Sender, &m.PushName, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &thumb, &reply, &mentions, &m.Edited, &m.Views, &rx, &m.Forwarded, &m.Starred, &m.Delivered, &m.Read) == nil {
 			if rx.Valid {
 				_ = json.Unmarshal([]byte(rx.String), &m.RxCounts)
 			}
@@ -321,16 +340,10 @@ WHERE chat=? AND ts<? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, before, limit
 				m.Media = &mediaMeta{}
 				_ = json.Unmarshal([]byte(meta.String), m.Media)
 			}
-			if len(thumb) > 0 {
-				m.ThumbURI = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(thumb)
-			}
+			m.ThumbURI = jpegURI(thumb)
 			out = append(out, m)
 		}
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	attachSocial(chat, out)
 	return out
 }
 
@@ -524,6 +537,9 @@ func deleteChatLocal(jid string) {
 		`DELETE FROM messages WHERE chat=?`,
 		`DELETE FROM receipts WHERE chat=?`,
 		`DELETE FROM transcripts WHERE chat=?`,
+		`DELETE FROM motion WHERE chat=?`,
+		`DELETE FROM star_sync WHERE chat=?`,
+		`DELETE FROM scheduled WHERE chat=?`,
 	} {
 		_, _ = db.Exec(q, jid)
 	}

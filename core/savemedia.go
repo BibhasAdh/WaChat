@@ -9,7 +9,8 @@ import (
 )
 
 // saveMedia copies a message's (downloaded if needed) media to a place the user picked in a Save dialog.
-func saveMedia(ctx context.Context, chat, id, dest string) error {
+// With motion it is the clip of a live photo instead.
+func saveMedia(ctx context.Context, chat, id, dest string, motion bool) error {
 	if !filepath.IsAbs(dest) {
 		return errors.New("choose a full file path")
 	}
@@ -20,7 +21,11 @@ func saveMedia(ctx context.Context, chat, id, dest string) error {
 	if st, err := os.Stat(filepath.Dir(dest)); err != nil || !st.IsDir() {
 		return errors.New("that folder does not exist")
 	}
-	src, err := ensureMedia(ctx, chat, id)
+	get := ensureMedia
+	if motion {
+		get = ensureMotion
+	}
+	src, err := get(ctx, chat, id)
 	if err != nil {
 		return err
 	}

@@ -110,11 +110,14 @@ func handleHistory(v *events.HistorySync) {
 			if err != nil {
 				continue
 			}
+			if _, ok := takeMotion(context.Background(), ev, target); ok {
+				continue
+			}
 			m, ok := rowFromEvent(ev)
 			if !ok {
 				continue
 			}
-			m.Chat = target
+			m.Chat, m.Starred = target, hm.GetMessage().GetStarred()
 			if isNew, err := saveMessageAs(m, false); err == nil && isNew {
 				added++
 			}

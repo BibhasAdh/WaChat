@@ -147,12 +147,17 @@ func downloadable(kind string, raw []byte) (whatsmeow.DownloadableMessage, error
 
 // ensureMedia returns the path of the decrypted file, downloading it on first use.
 func ensureMedia(ctx context.Context, chat, id string) (string, error) {
-	v, err, _ := flight.Do(chat+"|"+id, func() (any, error) {
-		kind, meta, raw, err := getMedia(chat, id)
-		if err != nil {
-			return "", err
-		}
-		path := cachePath(chat, id, kind, meta)
+	kind, meta, raw, err := getMedia(chat, id)
+	if err != nil {
+		return "", err
+	}
+	return fetchMedia(ctx, chat+"|"+id, cachePath(chat, id, kind, meta), kind, raw)
+}
+
+// fetchMedia downloads the file described by raw to path, unless it is there already. Callers with the same key share
+// one download.
+func fetchMedia(ctx context.Context, key, path, kind string, raw []byte) (string, error) {
+	v, err, _ := flight.Do(key, func() (any, error) {
 		if st, err := os.Stat(path); err == nil && st.Size() > 0 {
 			now := time.Now()
 			_ = os.Chtimes(path, now, now) // recently used files survive eviction

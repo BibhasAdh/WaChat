@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -24,8 +23,8 @@ const mediaReuse = 7 * 24 * time.Hour
 // forwardSource loads everything we know about a stored message.
 func forwardSource(chat, id string) (m msgRow, err error) {
 	var meta, mentions sql.NullString
-	if db.QueryRow(`SELECT id,chat,from_me,ts,kind,text,meta,raw,thumb,mentions,fwd FROM messages WHERE chat=? AND id=?`, chat, id).
-		Scan(&m.ID, &m.Chat, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &m.raw, &m.thumb, &mentions, &m.Forwarded) != nil {
+	if db.QueryRow(`SELECT id,chat,sender,from_me,ts,kind,text,meta,raw,thumb,mentions,fwd FROM messages WHERE chat=? AND id=?`, chat, id).
+		Scan(&m.ID, &m.Chat, &m.Sender, &m.FromMe, &m.TS, &m.Kind, &m.Text, &meta, &m.raw, &m.thumb, &mentions, &m.Forwarded) != nil {
 		return m, errors.New("that message is not stored here")
 	}
 	m.Media = &mediaMeta{}
@@ -83,7 +82,13 @@ func forwardCopy(src msgRow) (*waE2E.Message, whatsmeow.DownloadableMessage, err
 	switch src.Kind {
 	case "text":
 		ci.MentionedJID = src.Mentions // so that tagged people show up with a name and not as a number
-		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(src.Text), ContextInfo: ci}}, nil, nil
+		msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(src.Text), ContextInfo: ci}}
+		if src.Media != nil && src.Media.Preview != nil {
+			p := *src.Media.Preview
+			p.thumb = src.thumb
+			addPreview(msg, src.Text, &p)
+		}
+		return msg, nil, nil
 	case "image", "video", "audio", "document", "sticker", "location", "contact":
 		if len(src.raw) == 0 {
 			break
@@ -138,7 +143,9 @@ func storeForward(src msgRow, msg *waE2E.Message, file whatsmeow.DownloadableMes
 	if wa != nil && wa.Store != nil && wa.Store.ID != nil {
 		m.Sender = wa.Store.ID.String()
 	}
-	if src.Kind != "text" {
+	if src.Kind == "text" {
+		_, _, m.Media, m.thumb, _ = extract(msg)
+	} else {
 		meta := *src.Media
 		meta.Buttons, meta.Note = nil, false // neither is passed on
 		m.Media = &meta
@@ -148,9 +155,7 @@ func storeForward(src msgRow, msg *waE2E.Message, file whatsmeow.DownloadableMes
 			m.raw, _ = proto.Marshal(msg)
 		}
 	}
-	if len(m.thumb) > 0 {
-		m.ThumbURI = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(m.thumb)
-	}
+	m.ThumbURI = jpegURI(m.thumb)
 	if _, err := saveMessage(m); err != nil {
 		return m, err
 	}

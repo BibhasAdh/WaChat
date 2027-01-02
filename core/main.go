@@ -59,6 +59,10 @@ type command struct {
 	Seconds   int      `json:"seconds"`
 	Query     string   `json:"query"`
 	Options   []string `json:"options"`
+	IDs       []string `json:"ids"`    // several messages at once
+	Offset    int      `json:"offset"` // gallery: how many to skip
+	At        int64    `json:"at"`     // when to send, in unix seconds
+	Ref       int64    `json:"ref"`    // number of a scheduled message
 }
 
 func main() {
@@ -126,6 +130,8 @@ func main() {
 			emit(map[string]any{"type": "error", "error": "connect: " + err.Error()})
 		}
 	}()
+
+	go scheduler(ctx)
 
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)

@@ -76,6 +76,10 @@ func mergeChatsWith(canon func(string) string) []string {
 			`DELETE FROM receipts WHERE chat=?2`,
 			`UPDATE OR IGNORE transcripts SET chat=? WHERE chat=?`,
 			`DELETE FROM transcripts WHERE chat=?2`,
+			`UPDATE OR IGNORE motion SET chat=? WHERE chat=?`,
+			`DELETE FROM motion WHERE chat=?2`,
+			`UPDATE OR REPLACE star_sync SET chat=? WHERE chat=?`,
+			`UPDATE scheduled SET chat=? WHERE chat=?`,
 			`UPDATE OR REPLACE flag_sync SET chat=? WHERE chat=?`,
 		} {
 			_, _ = tx.Exec(q, target, pn)

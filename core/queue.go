@@ -55,7 +55,7 @@ func (s *sendQueue) drain() {
 // ordered says which commands change a chat's message order, and which chat they belong to.
 func ordered(c command) (string, bool) {
 	switch c.Cmd {
-	case "send_text", "send_file", "send_sticker", "send_gif", "send_voice", "send_voice_opus", "send_image_data", "send_poll", "forward":
+	case "send_text", "send_file", "send_sticker", "send_gif", "send_voice", "send_voice_opus", "send_image_data", "send_poll", "forward", "post_story", "story_reply":
 		return c.To, c.To != ""
 	case "edit_msg":
 		return c.Chat, c.Chat != ""
@@ -82,7 +82,10 @@ func transient(err error) bool {
 // sendMsg sends with a fixed message ID. If the connection drops for a moment, it waits for the automatic
 // reconnect and tries again with the same ID, so WhatsApp never delivers the message twice.
 func sendMsg(ctx context.Context, to types.JID, msg *waE2E.Message) (whatsmeow.SendResponse, error) {
-	id := wa.GenerateMessageID()
+	return sendMsgID(ctx, to, msg, wa.GenerateMessageID())
+}
+
+func sendMsgID(ctx context.Context, to types.JID, msg *waE2E.Message, id types.MessageID) (whatsmeow.SendResponse, error) {
 	var resp whatsmeow.SendResponse
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {

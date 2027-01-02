@@ -268,6 +268,13 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"path": p})
+	case "motion": // the clip of a live photo
+		p, err := ensureMotion(ctx, c.Chat, c.MsgID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"path": p})
 	case "channels", "channel_lookup", "channel_open", "channel_follow", "channel_mute":
 		res, err := channelCommand(ctx, c)
 		if err != nil {
@@ -352,7 +359,7 @@ func runCommand(ctx context.Context, c command) {
 		}
 		reply(true, nil)
 	case "save_media":
-		if err := saveMedia(ctx, c.Chat, c.MsgID, c.Path); err != nil {
+		if err := saveMedia(ctx, c.Chat, c.MsgID, c.Path, c.Key == "motion"); err != nil {
 			fail(err)
 			return
 		}
@@ -470,26 +477,85 @@ func runCommand(ctx context.Context, c command) {
 			fail(err)
 			return
 		}
-		mentions := validMentions(c.Mentions)
-		msg, quote := buildText(ctx, jid, c.Text, c.ReplyID, mentions)
-		resp, err := sendMsg(ctx, jid, msg)
+		m, err := sendText(ctx, jid, c.Text, c.ReplyID, validMentions(c.Mentions), c.URL, wa.GenerateMessageID())
 		if err != nil {
 			fail(err)
 			return
 		}
-		self := ""
-		if wa.Store.ID != nil {
-			self = wa.Store.ID.String()
+		reply(true, map[string]any{"msg_id": m.ID, "ts": m.TS})
+	case "link_preview":
+		p, err := previewFor(ctx, c.URL)
+		if err != nil {
+			fail(err)
+			return
 		}
-		_, _ = saveMessage(msgRow{ID: resp.ID, Chat: c.To, Sender: self, FromMe: true,
-			IsGroup: jid.Server == types.GroupServer, TS: resp.Timestamp.Unix(), Kind: "text", Text: c.Text, Reply: quote, Mentions: mentions, ServerID: resp.ServerID})
-		reply(true, map[string]any{"msg_id": resp.ID, "ts": resp.Timestamp.Unix()})
+		reply(true, map[string]any{"preview": p, "thumb": jpegURI(p.thumb)})
+	case "star":
+		if err := starMessages(c.Chat, c.IDs, c.Value, time.Now()); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+		pushStars(ctx)
+	case "starred": // Chat: empty for all
+		reply(true, map[string]any{"messages": starredMessages(ctx, c.Chat, 500)})
+	case "gallery":
+		list, err := galleryPage(ctx, c.Chat, c.Key, c.Offset, c.Limit)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"messages": list})
+	case "read_image":
+		data, mime, err := readImage(c.Path)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"data": data, "mime": mime})
+	case "schedule_add", "schedule_list", "schedule_cancel", "schedule_now":
+		res, err := scheduleCommand(ctx, c)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, res)
+	case "story_audience":
+		p, err := wa.GetStatusPrivacy(ctx)
+		if err != nil || len(p) == 0 {
+			reply(false, map[string]any{"error": "could not ask WhatsApp who can see your stories"})
+			return
+		}
+		reply(true, map[string]any{"text": storyAudience(p[0])})
+	case "post_story":
+		m, err := postTextStory(ctx, c.Text, c.Key)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "story_reply":
+		m, err := answerStory(ctx, c.MsgID, c.Text)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "forget_everything":
+		if err := forgetEverything(ctx); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
 	default:
 		reply(false, map[string]any{"error": "unknown cmd: " + c.Cmd})
 	}
 }
 
 func emitMessage(m msgRow) {
+	if m.ThumbURI == "" {
+		m.ThumbURI = jpegURI(m.thumb)
+	}
 	emit(struct {
 		Type string `json:"type"`
 		msgRow
@@ -528,7 +594,7 @@ func replyOf(m *waE2E.Message) *replyInfo {
 	if ci == nil || ci.GetStanzaID() == "" {
 		return nil
 	}
-	r := &replyInfo{ID: ci.GetStanzaID(), Sender: ci.GetParticipant()}
+	r := &replyInfo{ID: ci.GetStanzaID(), Sender: ci.GetParticipant(), Story: ci.GetRemoteJID() == statusChat}
 	if q := ci.GetQuotedMessage(); q != nil {
 		r.Kind, r.Text, _, _, _ = extract(q)
 	}
@@ -585,6 +651,26 @@ func buildText(ctx context.Context, chat types.JID, text, quotedID string, menti
 		return &waE2E.Message{Conversation: proto.String(text)}, nil // plain text needs no context
 	}
 	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}}, info
+}
+
+// sendText sends a text message and stores it. url: the link in it to show a preview of, if one was made.
+func sendText(ctx context.Context, to types.JID, text, replyID string, mentions []string, url string, id types.MessageID) (msgRow, error) {
+	msg, quote := buildText(ctx, to, text, replyID, mentions)
+	if url != "" && to.Server != types.NewsletterServer {
+		msg = addPreview(msg, text, cachedPreview(url))
+	}
+	resp, err := sendMsgID(ctx, to, msg, id)
+	if err != nil {
+		return msgRow{}, err
+	}
+	m := msgRow{ID: resp.ID, Chat: to.String(), FromMe: true, IsGroup: to.Server == types.GroupServer, TS: resp.Timestamp.Unix(), Kind: "text", Text: text,
+		Reply: quote, Mentions: mentions, ServerID: resp.ServerID}
+	m.Media, m.thumb = textExtras(msg.GetExtendedTextMessage())
+	if wa.Store.ID != nil {
+		m.Sender = wa.Store.ID.String()
+	}
+	_, _ = saveMessage(m)
+	return m, nil
 }
 
 // addQuote makes ci quote a stored message (so the recipient sees it as a reply). It returns nil when there
@@ -645,7 +731,8 @@ func extract(m *waE2E.Message) (kind, text string, meta *mediaMeta, thumb, raw [
 	case m.GetConversation() != "":
 		return "text", m.GetConversation(), nil, nil, nil
 	case m.GetExtendedTextMessage() != nil:
-		return "text", m.GetExtendedTextMessage().GetText(), nil, nil, nil
+		meta, thumb = textExtras(m.GetExtendedTextMessage())
+		return "text", m.GetExtendedTextMessage().GetText(), meta, thumb, nil
 	case pollOf(m) != nil:
 		p := pollOf(m)
 		var opts []string
@@ -782,12 +869,17 @@ func handleEvent(ctx context.Context, evt any) {
 		handlePhoneFlag(ctx, v.JID, flagPin, onOff(v.Action.GetPinned(), max(1, v.Timestamp.Unix())), v.Timestamp)
 	case *events.Archive:
 		handlePhoneFlag(ctx, v.JID, flagArchive, onOff(v.Action.GetArchived(), 1), v.Timestamp)
+	case *events.Star:
+		handlePhoneStar(ctx, v)
 	case *events.AppStateSyncComplete:
 		if v.Name == appstate.WAPatchRegularLow || v.Name == appstate.WAPatchRegularHigh {
 			retakePhoneFlags(ctx)
 		}
 	case *events.OfflineSyncCompleted: // by now we know what the phone did while we were away
-		go pushFlags(ctx, false)
+		go func() {
+			pushFlags(ctx, false)
+			pushStars(ctx)
+		}()
 	case *events.Picture:
 		handlePicture(v)
 	case *events.ChatPresence:
@@ -824,6 +916,13 @@ func handleEvent(ctx context.Context, evt any) {
 			handleStory(ctx, v)
 			return
 		}
+		chat := canonJID(ctx, v.Info.Chat).String()
+		if id, ok := takeMotion(ctx, v, chat); ok {
+			if _, err := storedMotion(ctx, chat, id); err == nil { // otherwise the image is still on its way
+				emit(map[string]any{"type": "motion", "chat": chat, "id": id})
+			}
+			return
+		}
 		m, ok := rowFromEvent(v)
 		if !ok {
 			return
@@ -833,6 +932,9 @@ func handleEvent(ctx context.Context, evt any) {
 			return
 		}
 		fillMentionNames(ctx, &m)
+		one := []msgRow{m}
+		attachMotion(ctx, m.Chat, one)
+		m = one[0]
 		takePhoneFlags(ctx)
 		emitMessage(m)
 		// Looking up a name can take a network round trip. Do it after the message went out, so a slow lookup

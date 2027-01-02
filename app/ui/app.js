@@ -28,10 +28,10 @@ const nowTs = () => Math.floor(Date.now() / 1000 + clockSkew);
 
 let toastTimer;
 function toast(text) {
-  const t = $("toast");
+  const t = [...document.querySelectorAll(".lbnote")].pop() || $("toast"); // the viewer and the editor cover the usual place
   t.textContent = text; t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 3500);
+  toastTimer = setTimeout(() => { t.hidden = true; $("toast").hidden = true; }, 3500);
 }
 
 const LABELS = { sticker: "[sticker]", image: "[image]", video: "[video]", audio: "[voice message]", document: "[file]" };
@@ -147,9 +147,10 @@ function quoteEl(r) {
   const q = document.createElement("div");
   q.className = "quote";
   q.innerHTML = "<b></b><span></span>";
-  q.firstChild.textContent = nameOf(r.sender);
-  q.lastChild.textContent = label(r) || "Message";
+  q.firstChild.textContent = nameOf(r.sender) + (r.story ? " \u00B7 Story" : "");
+  q.lastChild.replaceChildren(...previewLine(label(r) || "Message"));
   q.onclick = () => {
+    if (r.story) return;
     const el = [...$("msgs").children].find((x) => x.dataset.id === r.id);
     if (!el) return toast("Original message is not loaded");
     // Scroll only the message list. scrollIntoView() would also scroll the clipped app frame and shove the whole UI up.
@@ -166,7 +167,7 @@ function addReplyBtn(d, m) {
   const mk = (cls, title, label, fn) => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "abtn " + cls; b.title = title; b.tabIndex = -1;
-    b.innerHTML = `<i></i><span></span>`; b.firstChild.textContent = label; b.lastChild.textContent = title;
+    b.innerHTML = `<i></i><span></span>`; b.firstChild.append(ico(label, 16)); b.lastChild.textContent = title;
     b.onclick = (e) => { e.stopPropagation(); closeActions(); fn(); };
     return b;
   };
@@ -174,13 +175,15 @@ function addReplyBtn(d, m) {
   box.className = "mact";
   const post = isChannel(m.chat); // channel posts cannot be replied to, and some channels switch reactions off
   const btns = [];
-  if (!post) btns.push(mk("a-reply", "Reply", "\u21A9", () => setReply(m)));
-  if (!post || channelOf(m.chat)?.reactions) btns.push(mk("a-react", "React", "\u{1F600}", () => openReactPicker(m, d)));
-  if (canForward(m)) btns.push(mk("a-fwd", "Forward", "\u21AA", () => openForward(m)));
-  if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "\u2B07", () => saveMedia(m)));
-  if (m.kind === "image" || (m.kind === "video" && m.media?.gif)) btns.push(mk("a-stk", "Save as sticker", "\u2726", () => makeSticker(m)));
-  if (canEdit(m)) btns.push(mk("a-edit", "Edit", "\u270E", () => startEdit(m)));
-  btns.push(mk("a-del", "Delete", "\u{1F5D1}", () => askDelete(m)));
+  if (!post) btns.push(mk("a-reply", "Reply", "reply", () => setReply(m)));
+  if (!post || channelOf(m.chat)?.reactions) btns.push(mk("a-react", "React", "smile", () => openReactPicker(m, d)));
+  if (canForward(m)) btns.push(mk("a-fwd", "Forward", "forward", () => openForward(m)));
+  if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "save", () => saveMedia(m)));
+  if (!post) btns.push(mk("a-star", m.starred ? "Unstar" : "Star", "star", () => starMessages([m], !m.starred)));
+  btns.push(mk("a-sel", "Select", "select", () => startSelect(m)));
+  if (m.kind === "image" || (m.kind === "video" && m.media?.gif)) btns.push(mk("a-stk", "Save as sticker", "sticker", () => makeSticker(m)));
+  if (canEdit(m)) btns.push(mk("a-edit", "Edit", "edit", () => startEdit(m)));
+  btns.push(mk("a-del", "Delete", "trash", () => askDelete(m)));
   box.append(...btns);
   d.appendChild(box);
 }
@@ -210,13 +213,14 @@ async function makeSticker(m) {
 }
 
 let actsOpen = null; // the bubble whose Reply/Delete are showing
-async function saveMedia(m) {
-  const r = await call({ cmd: "media", chat: m.chat, msg_id: m.id }); // downloads it first if needed
+// motion: the clip of a live photo instead of the photo.
+async function saveMedia(m, motion = false) {
+  const r = await call({ cmd: motion ? "motion" : "media", chat: m.chat, msg_id: m.id }); // downloads it first if needed
   if (!r.ok) return toast("Could not download: " + r.error);
   const ext = (r.path.match(/\.([A-Za-z0-9]{1,5})$/) || [])[1] || "jpg";
-  const dest = await window.__TAURI__.dialog.save({ defaultPath: `${m.kind}-${String(m.id).slice(0, 8)}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+  const dest = await window.__TAURI__.dialog.save({ defaultPath: `${motion ? "live" : m.kind}-${String(m.id).slice(0, 8)}.${ext}`, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
   if (!dest) return;
-  const s = await call({ cmd: "save_media", chat: m.chat, msg_id: m.id, path: dest });
+  const s = await call({ cmd: "save_media", chat: m.chat, msg_id: m.id, path: dest, key: motion ? "motion" : "" });
   toast(s.ok ? "Saved" : "Could not save: " + s.error);
 }
 
@@ -249,20 +253,24 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeActio
 $("msgs").addEventListener("scroll", closeActions, { passive: true });
 
 const EVERYONE_WINDOW = 2 * 24 * 3600; // WhatsApp lets you delete for everyone for about two days
-function askDelete(m) {
-  const c = current;
-  if (!c || !m.id) return;
-  const canEveryone = m.from_me && Date.now() / 1000 - m.ts < EVERYONE_WINDOW;
+// what: a message or several of them. after: called once you decided to delete.
+function askDelete(what, after) {
+  const c = current, ms = [].concat(what), m = ms[0];
+  if (!c || !m?.id) return;
+  const canEveryone = ms.every((x) => x.from_me && Date.now() / 1000 - x.ts < EVERYONE_WINDOW);
   const go = async (everyone) => {
-    closeModal();
-    const r = await call({ cmd: "delete_msg", chat: c.jid, msg_id: m.id, value: everyone });
-    if (!r.ok) toast("Could not delete: " + r.error);
+    closeModal(); after?.();
+    for (const x of ms) {
+      const r = await call({ cmd: "delete_msg", chat: c.jid, msg_id: x.id, value: everyone });
+      if (!r.ok) return toast("Could not delete: " + r.error);
+    }
   };
   const row = (label, everyone) => h("button", { type: "button", class: "irow-danger", onclick: () => go(everyone) }, label);
-  const note = canEveryone ? "Delete for everyone removes it from their chat too." : m.from_me ? "It is too old to delete for everyone, so only your copy can be removed." : "This only removes it from this app; the sender and others still see it.";
+  const note = ms.length > 1 ? (canEveryone ? "Delete for everyone removes them from their chat too." : "This only removes them from this app.")
+    : canEveryone ? "Delete for everyone removes it from their chat too." : m.from_me ? "It is too old to delete for everyone, so only your copy can be removed." : "This only removes it from this app; the sender and others still see it.";
   // When both are possible, "Delete for everyone" is the big button and "for me" is a tiny link in the corner.
   const tiny = canEveryone ? h("button", { type: "button", class: "delme", title: "Remove it from this app only", onclick: () => go(false) }, "delete for me") : null;
-  openModal(h("h2", {}, "Delete message?"),
+  openModal(h("h2", {}, ms.length > 1 ? `Delete ${ms.length} messages?` : "Delete message?"),
     h("p", { class: "dim", style: "margin:0 0 12px" }, note),
     canEveryone ? h("button", { type: "button", class: "delall", onclick: () => go(true) }, "Delete for everyone") : iCard(row("Delete for me", false)),
     h("div", { class: "igap" }),
@@ -279,6 +287,7 @@ function removeMessage(chat, id) {
   curMsgs.splice(i, 1);
   $("msgs").children[i]?.remove();
   if (wasImg) regroupAlbums();
+  if (picked?.delete(id)) { if (picked.size) paintSelect(); else stopSelect(); }
   if (replyTo && replyTo.id === id) clearReply?.();
 }
 
@@ -375,7 +384,7 @@ function paintAvatar(el, c) {
     el.appendChild(i);
   } else {
     el.style.background = `hsl(${hue(c.jid)} 45% 40%)`;
-    el.textContent = c.jid.endsWith("@g.us") ? "\u{1F465}" : initial(display(c));
+    if (c.jid.endsWith("@g.us")) el.append(ico("people", 20)); else el.textContent = initial(display(c));
   }
 }
 
@@ -522,7 +531,8 @@ function chatRow(c) {
   const b = d.querySelector(".badge");
   if (c.unread) { b.hidden = false; b.textContent = c.unread; }
   const pEl = d.querySelector(".p"), tl = typingLabel(c), draft = c !== current && drafts.get(c.jid);
-  pEl.textContent = tl || (draft ? draft.text.replace(/\s+/g, " ") : c.last);
+  pEl.replaceChildren(...(tl ? [tl] : draft ? [draft.text.replace(/\s+/g, " ")] : previewLine(c.last || "")));
+  d.querySelector(".cflags").before(h("time", {}, c.ts ? chatTime(c.ts) : ""));
   if (tl) pEl.classList.add("typing");
   else if (draft) pEl.prepend(h("b", { class: "draft" }, "Draft: "));
   d.onclick = () => openChat(c);
@@ -579,7 +589,7 @@ function renderCommunities(frag, q) {
       const c = chatFor(g.jid);
       visible.push(c);
       const row = chatRow(c);
-      if (g.announce) { row.querySelector(".n span").textContent = "\uD83D\uDCE2 Announcements"; row.title = com.name + " announcements"; }
+      if (g.announce) { row.querySelector(".n span").textContent = "Announcements"; row.title = com.name + " announcements"; }
       frag.appendChild(row);
     }
   }
@@ -822,11 +832,12 @@ async function openHit(x, q) {
 
 // One download per message, shared by every caller.
 const mediaCache = new Map();
-function mediaURL(m) {
-  const key = m.chat + "|" + m.id;
+// what: "media" for the file of a message, "motion" for the clip of a live photo
+function mediaURL(m, what = "media") {
+  const key = what + "|" + m.chat + "|" + m.id;
   let p = mediaCache.get(key);
   if (!p) {
-    p = call({ cmd: "media", chat: m.chat, msg_id: m.id }).then((r) => {
+    p = call({ cmd: what, chat: m.chat, msg_id: m.id }).then((r) => {
       if (!r.ok) throw new Error(r.error || "download failed");
       return convertFileSrc(r.path);
     });
@@ -855,7 +866,7 @@ function mediaBox(m, max) {
   const box = document.createElement("div");
   box.className = "box";
   const [w, h] = fit(m.media?.w, m.media?.h, max);
-  box.style.width = w + "px"; box.style.height = h + "px"; // reserve space: no layout jump on load
+  box.style.width = w + "px"; box.style.aspectRatio = w + "/" + h; // reserve space: no layout jump on load, and it can shrink with the window
   return box;
 }
 
@@ -898,8 +909,20 @@ function renderImage(m, d) {
   box.appendChild(img);
   box._load = () => mediaURL(m).then((u) => (img.src = u)).catch(() => {});
   lazy.observe(box);
-  box.onclick = () => mediaURL(m).then(openLightbox).catch((e) => toast(String(e.message || e)));
+  box.onclick = () => openMedia(m);
+  m._box = box;
+  if (m.motion) liveTag(box);
   d.appendChild(box);
+}
+const liveTag = (box) => { if (!box.querySelector(".livetag")) box.append(h("span", { class: "livetag" }, "LIVE")); };
+const calm = () => prefs.reduceMotion || !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+// The clip of a live photo arrived after the photo did.
+function onMotion(ev) {
+  const m = current && ev.chat === current.jid && curMsgs.find((x) => x.id === ev.id);
+  if (!m) return;
+  m.motion = true;
+  if (m._box) liveTag(m._box);
 }
 
 // A round video note: click to play it with sound, click again to pause.
@@ -936,17 +959,10 @@ function renderVideo(m, d) {
   if (m.thumb) { const img = document.createElement("img"); img.src = m.thumb; box.appendChild(img); }
   const play = document.createElement("div");
   play.className = "play";
-  play.textContent = "▶" + (m.media?.dur ? " " + fmtDur(m.media.dur) : "");
+  play.append(ico("play", 26));
+  if (m.media?.dur) box.appendChild(h("span", { class: "vdur" }, fmtDur(m.media.dur)));
   box.appendChild(play);
-  box.onclick = async () => {
-    play.textContent = "…";
-    try {
-      const v = document.createElement("video");
-      v.controls = true; v.autoplay = true; v.src = await mediaURL(m);
-      box.replaceChildren(v);
-      box.onclick = null; box.style.cursor = "default";
-    } catch (e) { play.textContent = "⚠"; toast("Download failed: " + (e.message || e)); }
-  };
+  box.onclick = () => openMedia(m);
   d.appendChild(box);
 }
 
@@ -971,10 +987,11 @@ function renderGif(m, d) {
   v.addEventListener("loadedmetadata", () => {
     if (m.media?.w && m.media?.h || !v.videoWidth) return;
     const [w, h2] = fit(v.videoWidth, v.videoHeight, 280);
-    box.style.width = w + "px"; box.style.height = h2 + "px";
+    box.style.width = w + "px"; box.style.aspectRatio = w + "/" + h2;
   });
   box.appendChild(v);
   const tag = document.createElement("span"); tag.className = "giftag"; tag.textContent = "GIF"; box.appendChild(tag);
+  box.onclick = () => openMedia(m);
   if (gifWatch) gifWatch.observe(v);
   else mediaURL(m).then((url) => { v.src = url; });
   d.appendChild(box);
@@ -1053,7 +1070,7 @@ const SPEEDS = [1, 1.5, 2];
 function renderAudio(m, d) {
   const total = m.media?.dur || 0;
   const wrap = document.createElement("div"); wrap.className = "vp";
-  const btn = document.createElement("button"); btn.type = "button"; btn.className = "vp-play"; btn.textContent = "\u25B6"; btn.title = "Play";
+  const btn = document.createElement("button"); btn.type = "button"; btn.className = "vp-play"; btn.append(ico("play", 16)); btn.title = "Play";
   const track = document.createElement("div"); track.className = "vp-track";
   const fill = document.createElement("div"); fill.className = "vp-fill";
   const knob = document.createElement("div"); knob.className = "vp-knob";
@@ -1071,7 +1088,7 @@ function renderAudio(m, d) {
     fill.style.width = p * 100 + "%"; knob.style.left = p * 100 + "%";
     time.textContent = a && (a.currentTime > 0 || !a.paused) ? fmtDur(Math.floor(a.currentTime)) : fmtDur(Math.round(D));
   };
-  const setIcon = () => { const on = a && !a.paused; btn.textContent = on ? "\u275A\u275A" : "\u25B6"; btn.title = on ? "Pause" : "Play"; wrap.classList.toggle("on", !!on); };
+  const setIcon = () => { const on = a && !a.paused; btn.replaceChildren(ico(on ? "pause" : "play", 16)); btn.title = on ? "Pause" : "Play"; wrap.classList.toggle("on", !!on); };
   const stop = () => { if (a && !a.paused) a.pause(); };
   async function ensure() {
     if (a) return true;
@@ -1111,15 +1128,17 @@ function renderAudio(m, d) {
 function renderFile(m, d) {
   const f = document.createElement("div");
   f.className = "file";
-  f.innerHTML = '<span class="ic">\u{1F4C4}</span><span><div class="fn"></div><div class="fs"></div></span>';
+  f.innerHTML = '<span class="ic"></span><span><div class="fn"></div><div class="fs"></div></span>';
+  f.firstChild.append(ico("file", 22));
   f.querySelector(".fn").textContent = m.media?.name || "file";
   f.querySelector(".fs").textContent = fmtSize(m.media?.size) + " · click to save to Downloads";
-  f.onclick = async () => {
-    toast("Saving…");
-    const r = await call({ cmd: "save_file", chat: m.chat, msg_id: m.id, text: m.media?.name || "" });
-    toast(r.ok ? "Saved to " + r.path : "Couldn't save: " + r.error);
-  };
+  f.onclick = () => saveFile(m);
   d.appendChild(f);
+}
+async function saveFile(m) {
+  toast("Saving…");
+  const r = await call({ cmd: "save_file", chat: m.chat, msg_id: m.id, text: m.media?.name || "" });
+  toast(r.ok ? "Saved to " + r.path : "Couldn't save: " + r.error);
 }
 
 // ---- cards: places, contacts, events, group invites, and placeholders for what cannot be shown here ----
@@ -1127,12 +1146,12 @@ const cardBtn = (text, onclick, title) => h("button", { type: "button", class: "
 // icon, title and up to a few lines below it
 const cardEl = (icon, title, lines, ...rest) => h("div", { class: "mcard" },
   h("div", { class: "mctop" }, icon, h("div", { class: "mctx" }, h("b", {}, title), lines.filter(Boolean).map((t) => h("small", {}, t)))), rest.flat());
-const cardIcon = (emoji) => h("span", { class: "mcic" }, emoji);
+const cardIcon = (name) => h("span", { class: "mcic" }, ico(name, 20));
 
 function placeCard(m) {
   const x = m.media || {}, lat = x.lat || 0, lng = x.lng || 0;
   const open = () => openLink(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`);
-  const card = cardEl(cardIcon("\u{1F4CD}"), m.text || (x.live ? "Live location" : "Location"), [x.addr || `${lat.toFixed(5)}, ${lng.toFixed(5)}`, x.live && "Where it started. Follow it on your phone."],
+  const card = cardEl(cardIcon("place"), m.text || (x.live ? "Live location" : "Location"), [x.addr || `${lat.toFixed(5)}, ${lng.toFixed(5)}`, x.live && "Where it started. Follow it on your phone."],
     h("div", { class: "mcbtns" }, cardBtn("Open in Maps", open), x.link ? cardBtn("Website", () => openLink(x.link), x.link) : null));
   if (m.thumb) card.prepend(h("img", { class: "mcmap", src: m.thumb, title: "Open in Maps", onclick: open }));
   return card;
@@ -1154,7 +1173,7 @@ function contactCard(m) {
     return cardEl(av, p.name || "Contact", [p.org, !p.phones?.length && "No phone number"], (p.phones || []).map((n) =>
       h("div", { class: "mcrow" }, h("span", {}, n.number),
         n.wa ? cardBtn("Message", () => messageNumber(n.wa, p.name)) : null, cardBtn("Copy", () => copyText(n.number, "Number copied")))));
-  }) : cardEl(cardIcon("\u{1F464}"), m.text || "Contact", []));
+  }) : cardEl(cardIcon("person"), m.text || "Contact", []));
 }
 
 const eventTime = (ts) => new Date(ts * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -1162,7 +1181,7 @@ function eventCard(m) {
   const x = m.media || {};
   const sameDay = x.end && new Date(x.start * 1000).toDateString() === new Date(x.end * 1000).toDateString();
   const when = x.start ? eventTime(x.start) + (x.end ? " \u2013 " + (sameDay ? clockText(x.end) : eventTime(x.end)) : "") : "";
-  const card = cardEl(cardIcon("\u{1F4C5}"), m.text || "Event", [x.canceled && "Canceled", when, x.addr], x.desc ? h("div", { class: "mcdesc" }, x.desc) : null,
+  const card = cardEl(cardIcon("calendar"), m.text || "Event", [x.canceled && "Canceled", when, x.addr], x.desc ? h("div", { class: "mcdesc" }, x.desc) : null,
     x.canceled ? null : h("div", { class: "mcbtns" }, x.link ? cardBtn("Join call", () => openLink(x.link), x.link) : null, h("small", { class: "mcnote" }, "Say if you are going on your phone")));
   if (x.canceled) card.classList.add("off");
   return card;
@@ -1180,14 +1199,14 @@ function inviteCard(m) {
     toast("You joined " + c.name);
     openChat(c);
   };
-  const icon = m.thumb ? h("span", { class: "av" }, h("img", { src: m.thumb })) : cardIcon("\u{1F465}");
+  const icon = m.thumb ? h("span", { class: "av" }, h("img", { src: m.thumb })) : cardIcon("people");
   return cardEl(icon, m.text || "Group", ["Group invite"], x.desc ? h("div", { class: "mcdesc" }, x.desc) : null,
     m.from_me ? null : h("div", { class: "mcbtns" }, over ? h("small", { class: "mcnote" }, "This invite has expired") : cardBtn("Join group", join)));
 }
 
 function unsupportedCard(m) {
   const what = m.media?.what || "unsupported message";
-  return cardEl(cardIcon(what === "hidden message" ? "\u{1F512}" : "\u{1F4F1}"), what[0].toUpperCase() + what.slice(1), [m.text, "Open it on your phone"]);
+  return cardEl(cardIcon(what === "hidden message" ? "lock" : "phone"), what[0].toUpperCase() + what.slice(1), [m.text, "Open it on your phone"]);
 }
 const CARDS = { location: placeCard, contact: contactCard, event: eventCard, invite: inviteCard, unsupported: unsupportedCard };
 
@@ -1197,15 +1216,6 @@ function buttonsEl(list) {
     : b.url ? cardBtn(b.label || "Open", () => openLink(b.url), b.url)
     : b.phone ? cardBtn(b.label || b.phone, () => copyText(b.phone, "Number copied"), b.phone)
     : h("button", { type: "button", class: "mcbtn", disabled: true, title: "Answer on your phone" }, b.label)));
-}
-
-function openLightbox(url) {
-  const lb = document.createElement("div");
-  lb.className = "lb";
-  lb.innerHTML = "<img>";
-  lb.firstChild.src = url;
-  lb.onclick = () => lb.remove();
-  document.body.appendChild(lb);
 }
 
 // ---- messages -------------------------------------------------------------
@@ -1279,14 +1289,14 @@ function renderText(m, el) {
   el.replaceChildren(frag);
 }
 
-const timeText = (m) => (m.views ? `${fmtCount(m.views)} view${m.views === 1 ? "" : "s"} \u00B7 ` : "") + clockText(m.ts);
+const timeText = (m) => (m.starred ? "\u2605 " : "") + (m.views ? `${fmtCount(m.views)} view${m.views === 1 ? "" : "s"} \u00B7 ` : "") + clockText(m.ts);
 function msgEl(m) {
   const d = buildMsgEl(m);
   const rx = rxEl(m);
   if (rx) d.appendChild(rx);
   if (m.ts) {
     const t = document.createElement("div");
-    t.className = "mtime"; t.textContent = timeText(m);
+    t.className = "mtime" + (m.starred ? " star" : ""); t.textContent = timeText(m);
     t.title = new Date(m.ts * 1000).toLocaleString();
     d.appendChild(t);
   }
@@ -1305,7 +1315,7 @@ function buildMsgEl(m) {
     s.className = "s"; s.textContent = m.push_name || m.sender.split("@")[0];
     d.appendChild(s);
   }
-  if (m.fwd && m.kind !== "sticker") d.appendChild(h("div", { class: "fwd" }, "\u21AA " + (m.fwd >= FORWARDED_OFTEN ? "Forwarded many times" : "Forwarded")));
+  if (m.fwd && m.kind !== "sticker") d.appendChild(h("div", { class: "fwd" }, ico("forward", 13), m.fwd >= FORWARDED_OFTEN ? "Forwarded many times" : "Forwarded"));
   if (m.reply) d.appendChild(quoteEl(m.reply));
   if (CARDS[m.kind]) { d.classList.add("carded"); d.appendChild(CARDS[m.kind](m)); addReplyBtn(d, m); return d; }
   switch (m.kind) {
@@ -1317,6 +1327,8 @@ function buildMsgEl(m) {
     case "audio": renderAudio(m, d); break;
     case "document": renderFile(m, d); break;
   }
+  const lp = previewEl(m);
+  if (lp) d.appendChild(lp);
   if (m.text && !(m.kind === "document" && m.text === m.media?.name)) {
     const t = document.createElement("div");
     t.className = media ? "cap" : "";
@@ -1426,7 +1438,25 @@ function openStories(gi) {
     h("div", { class: "shead" }, av, h("div", {}, h("b", {}, g.me ? "My stories" : g.name), when), h("button", { type: "button", class: "sx", title: "Close", onclick: () => closeStories() }, "\u2715")),
     stage, cap,
     h("div", { class: "szone l", onclick: () => go(idx - 1) }), h("div", { class: "szone r", onclick: () => go(idx + 1) }));
-  const root = h("div", { class: "sview", onclick: (e) => { if (e.target === root) closeStories(); } }, card);
+  // Answer somebody's story, or take your own down. The story waits while you do.
+  const say = h("input", { type: "text", placeholder: "Reply to " + g.name, maxLength: 4000, onfocus: () => hold(true), onblur: () => hold(false) });
+  const foot = g.me ? h("button", { type: "button", class: "ipill danger", onclick: async () => {
+    hold(true);
+    if (!confirm("Delete this story for everyone?")) return hold(false);
+    const r = await call({ cmd: "delete_msg", chat: "status@broadcast", msg_id: g.items[idx].id, value: true });
+    closeStories();
+    toast(r.ok ? "Story deleted" : "Could not delete it: " + r.error);
+  } }, "Delete story") : h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    const text = say.value.trim();
+    if (!text) return;
+    say.value = ""; say.blur();
+    const r = await call({ cmd: "story_reply", to: g.jid, msg_id: g.items[idx].id, text });
+    if (!r.ok) return toast("Reply failed: " + r.error);
+    playSfx("send"); onMessage(r.message); toast("Reply sent");
+  } }, say, h("button", { class: "ipill" }, "Send"));
+  const root = h("div", { class: "sview", onclick: (e) => { if (e.target === root) closeStories(); } }, h("div", { class: "scol" }, card, h("div", { class: "sfoot" }, foot)), h("div", { class: "toast lbnote", hidden: true }));
+  root.firstChild.onclick = (e) => { if (e.target === root.firstChild) closeStories(); };
   document.body.appendChild(root);
   let timer = 0, startedAt = 0, remaining = 0, vid = null, paused = false, token = 0;
   sv = { root, close: () => { clearTimeout(timer); vid?.pause(); root.remove(); document.removeEventListener("keydown", onKey, true); sv = null; } };
@@ -1441,7 +1471,8 @@ function openStories(gi) {
     clearTimeout(timer); timer = setTimeout(() => go(idx + 1), ms);
   };
   const hold = (on) => {
-    if (paused === on) return; paused = on;
+    if (!on && document.activeElement === say) return; // still typing
+    if (paused === on || !root.isConnected) return; paused = on;
     const f = fills[idx];
     if (on) { clearTimeout(timer); remaining -= Date.now() - startedAt; f.style.animationPlayState = "paused"; vid?.pause(); }
     else { f.style.animationPlayState = "running"; startedAt = Date.now(); if (vid) vid.play().catch(() => {}); else timer = setTimeout(() => go(idx + 1), remaining); }
@@ -1467,7 +1498,7 @@ function openStories(gi) {
     cap.hidden = !(m.text && m.kind !== "text"); cap.textContent = m.kind !== "text" ? m.text : "";
     markStorySeen(m.id);
     if (m.kind === "text") {
-      stage.replaceChildren(h("div", { class: "stext" }, m.text));
+      stage.replaceChildren(h("div", { class: "stext", style: /^#[0-9a-f]{6}$/.test(m.media?.bg || "") ? "background:" + m.media.bg : "" }, m.text));
       return run(Math.min(12000, 4000 + m.text.length * 50));
     }
     const holder = h("div", { class: "sload" }, m.thumb ? h("img", { src: m.thumb, class: "sblur" }) : null, h("span", {}, "Loading\u2026"));
@@ -1489,6 +1520,7 @@ function openStories(gi) {
     } else { stage.replaceChildren(h("div", { class: "sload" }, "This kind of story cannot be shown here")); run(3000); }
   }
   function onKey(e) {
+    if (e.target === say) { if (e.key === "Escape") say.blur(); e.stopPropagation(); return; }
     if (e.key === "Escape") { e.stopPropagation(); closeStories(); }
     else if (e.key === "ArrowRight") go(idx + 1);
     else if (e.key === "ArrowLeft") go(idx - 1);
@@ -1547,12 +1579,14 @@ async function refreshHomeStats() {
 
 function goHome() {
   navNote({ t: "home" });
+  stopSelect();
   if (current) { closeChatSearch(); cancelRecording(); closeModal(); clearReply(); saveDraft(); closeMentions(); stopTyping(); clearPaste(); }
   current = null; curMsgs = [];
   loadDraft(null);
   $("main").classList.add("nochat");
   paintFreak();
   for (const id of ["input", "attach", "sbtn", "mic"]) $(id).disabled = true;
+  paintScheduled();
   renderChats();
   renderHome();
   refreshHomeStats();
@@ -1564,7 +1598,7 @@ async function openChat(c) {
   navNote({ t: "chat", jid: c.jid });
   $("main").classList.remove("nochat");
   if (current !== c) {
-    closeChatSearch(); cancelRecording(); closeModal(); clearReply(); saveDraft(); closeMentions(); avatarEls.clear(); stopTyping(); clearPaste();
+    stopSelect(); closeChatSearch(); cancelRecording(); closeModal(); clearReply(); saveDraft(); closeMentions(); avatarEls.clear(); stopTyping(); clearPaste();
     loadDraft(c);
   }
   current = c;
@@ -1572,6 +1606,8 @@ async function openChat(c) {
   $("title").textContent = display(c);
   paintFreak();
   updateTypingBar();
+  paintScheduled();
+  noteLink(); // (the draft may have one)
   if (!c.jid.endsWith("@g.us") && !isChannel(c.jid)) call({ cmd: "subscribe", chat: c.jid }); // lets WhatsApp deliver this contact's typing state
   requestAvatar(c);
   paintHeader();
@@ -1621,7 +1657,7 @@ function updateOlder() {
   if (!show) return;
   const busy = olderBusy === current.jid;
   b.disabled = busy;
-  b.textContent = isChannel(current.jid) ? (busy ? "Loading\u2026" : "\u2B06 Load older posts") : busy ? "Asking your phone\u2026" : "\u2B06 Load older messages from phone";
+  b.replaceChildren(...(busy ? [] : [ico("up", 15)]), isChannel(current.jid) ? (busy ? "Loading\u2026" : "Load older posts") : busy ? "Asking your phone\u2026" : "Load older messages from phone");
 }
 
 async function loadOlderCached(limit = 100) {
@@ -1734,18 +1770,27 @@ async function maybeNotify(c, m) {
   if (prefs.dnd || !prefs.notifs) return;
   if (await appActive()) return; // you are looking at the app: no popups for anything
   try {
+    if (AppLock.locked) return notifyText(c, "New message");
     if (prefs.notifStyle === "custom") return showToast(c, m);
     const who = m.is_group ? (m.push_name || "Someone") + ": " : "";
     await window.__TAURI__.core.invoke("notify", { title: display(c), body: prefs.notifText ? who + label(m) : "New message", chat: c.jid });
   } catch (e) { console.error("notify failed", e); }
 }
 
+// A popup that is not a message. While the app is locked it does not say what it is about.
+function notifyText(c, text) {
+  const name = AppLock.locked ? "WaChat" : display(c), body = AppLock.locked ? "Unlock WaChat to see what is new" : text;
+  const sent = prefs.notifStyle === "custom" ? showToast({ jid: c.jid, name }, { kind: "text", text: body, is_group: false }, { noReply: true })
+    : window.__TAURI__.core.invoke("notify", { title: name, body, chat: c.jid });
+  sent.catch((e) => console.error("notify failed", e));
+}
+
 // WaChat's own popup (a small window in a screen corner), instead of a Windows notification.
 function showToast(c, m, opts = {}) {
   const payload = {
-    chat: opts.noChat ? "" : c.jid, name: display(c), freak: !!prefs.freakChats[c.jid],
+    chat: opts.noChat ? "" : c.jid, name: display(c), freak: !AppLock.locked && !!prefs.freakChats[c.jid],
     text: prefs.notifText ? label(m) : "New message", who: m.is_group && prefs.notifText ? (m.push_name || "Someone") : "",
-    avatar: avatarURL.get(c.jid) || "", secs: prefs.toastSecs, corner: prefs.toastCorner, canReply: !isChannel(c.jid),
+    avatar: (!AppLock.locked && avatarURL.get(c.jid)) || "", secs: prefs.toastSecs, corner: prefs.toastCorner, canReply: !isChannel(c.jid) && !opts.noReply,
   };
   return window.__TAURI__.core.invoke("toast_show", { payload: JSON.stringify(payload), corner: prefs.toastCorner });
 }
@@ -1780,7 +1825,8 @@ async function appActive() {
 // Clicking a toast brings the window forward (done natively) and opens that chat.
 listen("notif-click", (e) => {
   const c = chats.get(e.payload);
-  if (c) openChat(c);
+  if (!c) return;
+  if (AppLock.locked) AppLock.openLater(c); else openChat(c);
 });
 
 // ---- preferences kept on this machine ----
@@ -1789,6 +1835,7 @@ const prefs = {
   sfx: true, sfxVol: 0.6, sfxSend: true, sfxRecv: true, sfxStyle: "pop",
   enterSends: true, clock: "auto", showTyping: true, msgSize: 14, compact: false, reduceMotion: false,
   notifs: true, notifText: true, blurPreviews: false,
+  linkPreviews: true, lockAfter: 5, lockHidden: false,
   giphyKey: "", updateCheck: true, callAlerts: true,
   notifStyle: "custom", toastCorner: "br", toastSecs: 7,   // "custom" = WaChat popup, "windows" = Windows toast
 };
@@ -1983,7 +2030,7 @@ const listener = (e) => {
       gotReady = true;
       setSelfName(m.name);
       (m.self || []).forEach((u) => selfUsers.add(u));
-      if (m.paired) { show(true); loadChats(); loadChannels(); loadSettings(); refreshHomeStats(); loadStories(); } // render from cache before the network is up
+      if (m.paired) { show(true); loadChats(); loadChannels(); loadSettings(); refreshHomeStats(); loadStories(); loadScheduled(); } // render from cache before the network is up
       else $("status").textContent = "Waiting for QR…";
       break;
     case "qr": show(false); $("qr").src = m.png; $("status").textContent = "Scan with your phone"; break;
@@ -2035,6 +2082,9 @@ const listener = (e) => {
     case "typing": onTyping(m); break;
     case "edited": onEdited(m); break;
     case "reaction": onReaction(m); break;
+    case "motion": onMotion(m); break;
+    case "starred": onStarred(m); break;
+    case "scheduled": loadScheduled(); break;
     case "poll_votes": onPollVotes(m); break;
     case "call": onCall(m); break;
     case "receipt":
@@ -2049,7 +2099,6 @@ const listener = (e) => {
     case "core_exited": $("status").textContent = "Core stopped"; break;
   }
 };
-listen("core-event", listener).then(handshake);
 
 // The core announces itself ("ready") the instant it starts, which can be before this page is listening.
 // Ask for that state explicitly once the listener exists, and keep asking until it answers.
@@ -2150,8 +2199,22 @@ function moveDraft(from, to) {
   if (d && !drafts.has(to)) drafts.set(to, d);
   if (drafts.delete(from)) storeDrafts();
 }
-function clearBox() { $("input").value = ""; mentionPicks = []; autosize(); closeMentions(); saveDraft(); }
+function clearBox() { $("input").value = ""; mentionPicks = []; autosize(); closeMentions(); saveDraft(); noteLink(); }
 window.addEventListener("pagehide", () => { if (draftTimer) storeDrafts(); });
+
+// The composer shows "@Name"; WhatsApp wants "@<number>" in the text plus the tagged JIDs alongside.
+function resolveMentions(text, c) {
+  const mentions = [], names = {};
+  if (c.jid.endsWith("@g.us")) {
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const p of [...mentionPicks].sort((a, b) => b.name.length - a.name.length)) { // longest first: "@Sam" must not eat "@Samantha"
+      const before = text;
+      text = text.replace(new RegExp("@" + esc(p.name) + "(?=\\s|$|[.,!?;:])", "g"), "@" + p.user);
+      if (text !== before && !mentions.includes(p.jid)) { mentions.push(p.jid); names[p.user] = p.name; }
+    }
+  }
+  return { text: text.trim(), mentions, names };
+}
 
 $("composer").onsubmit = (ev) => {
   ev.preventDefault();
@@ -2165,20 +2228,8 @@ $("composer").onsubmit = (ev) => {
     sendPasted(caption);
     return;
   }
-  let text = $("input").value;
   const isGroup = current.jid.endsWith("@g.us");
-
-  // The composer shows "@Name"; WhatsApp wants "@<number>" in the text plus the tagged JIDs alongside.
-  const mentions = [], names = {};
-  if (isGroup) {
-    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    for (const p of [...mentionPicks].sort((a, b) => b.name.length - a.name.length)) { // longest first: "@Sam" must not eat "@Samantha"
-      const before = text;
-      text = text.replace(new RegExp("@" + esc(p.name) + "(?=\\s|$|[.,!?;:])", "g"), "@" + p.user);
-      if (text !== before && !mentions.includes(p.jid)) { mentions.push(p.jid); names[p.user] = p.name; }
-    }
-  }
-  text = text.trim();
+  let { text, mentions, names } = resolveMentions($("input").value, current);
   if (!text) return;
   if (editing) { // the box holds an edit, not a new message
     const target = editing;
@@ -2189,11 +2240,12 @@ $("composer").onsubmit = (ev) => {
     return;
   }
   if (prefs.freakChats[current.jid]) text = freakify(text);
-  clearBox();
 
   const c = current;
   const m = { chat: c.jid, from_me: true, is_group: isGroup, text, kind: "text", ts: nowTs(), sender: "" };
   const msg = { cmd: "send_text", to: c.jid, text };
+  const lp = takeLink(text);
+  if (lp) { msg.url = lp.url; m.media = { preview: lp.preview }; m.thumb = lp.thumb; }
   if (mentions.length) { m.mentions = mentions; m.mention_names = names; msg.mentions = mentions; }
   if (replyTo) {
     const q = replyTo;
@@ -2201,6 +2253,7 @@ $("composer").onsubmit = (ev) => {
     m.reply = { id: q.id, sender: q.from_me ? [...selfUsers][0] || "" : q.sender, kind: q.kind, text: q.text };
     clearReply();
   }
+  clearBox();
   flySendButton();
   playSfx("send");
   onMessage(m);
@@ -2272,9 +2325,9 @@ $("attach").onclick = () => toggleAttachMenu();
 // Drag & drop gives real file paths, so nothing is read into the webview.
 window.__TAURI__.webview.getCurrentWebview().onDragDropEvent((e) => {
   const t = e.payload.type;
-  if (t === "enter" || t === "over") $("drop").hidden = !current;
+  if (t === "enter" || t === "over") $("drop").hidden = !current || AppLock.locked;
   else if (t === "leave") $("drop").hidden = true;
-  else if (t === "drop") { $("drop").hidden = true; sendFiles(e.payload.paths); }
+  else if (t === "drop") { $("drop").hidden = true; attachFiles(e.payload.paths); }
 });
 
 // ---- sticker panel --------------------------------------------------------
@@ -2616,7 +2669,7 @@ $("search").onkeydown = (e) => {
 };
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { $("stickers").hidden = true; document.querySelector(".lb")?.remove(); $("rcpt").hidden = true; clearReply(); clearPaste(); cancelRecording(); closeModal(); }
+  if (e.key === "Escape") { $("stickers").hidden = true; $("rcpt").hidden = true; clearReply(); clearPaste(); cancelRecording(); closeModal(); }
   else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); $("search").focus(); $("search").select(); }
   else if (e.ctrlKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && visible.length) {
     // Ctrl+Up/Down: previous / next chat in the list
@@ -2824,7 +2877,7 @@ document.addEventListener("visibilitychange", sendPresence);
 // ---- read receipts ------------------------------------------------------------
 
 // "Viewing" = the window is focused and visible. Only then do messages count as read.
-const viewing = () => document.hasFocus() && !document.hidden;
+const viewing = () => document.hasFocus() && !document.hidden && !AppLock.locked;
 
 function markCurrentRead() {
   if (!current || !viewing()) return;
@@ -2850,7 +2903,7 @@ async function setReceipts(next) {
 // ---- pasting images -----------------------------------------------------------
 
 const MAX_PASTE = 11 * 1024 * 1024;
-let pasted = null; // {b64, url}: an image waiting to be sent, with the text box as its caption
+let pasted = null; // {blob, url, path}: an image waiting to be sent, with the text box as its caption. path: the untouched file it came from
 
 function clearPaste() {
   if (pasted) URL.revokeObjectURL(pasted.url);
@@ -2867,7 +2920,7 @@ const readAsBase64 = (file) => new Promise((resolve, reject) => {
 });
 
 async function onPaste(e) {
-  if (!current || isChannel(current.jid) || e.target?.id === "search") return;
+  if (!current || isChannel(current.jid) || e.target?.id === "search" || PhotoEditor.isOpen || PhotoViewer.isOpen) return;
   const cd = e.clipboardData;
   if (!cd) return;
   // Word, Excel and web pages put text plus a rendered picture on the clipboard: keep pasting the text.
@@ -2877,23 +2930,17 @@ async function onPaste(e) {
   if (!file) return;
   e.preventDefault();
   if (file.size > MAX_PASTE) return toast("Image too large to paste (max 11 MB)");
-  try {
-    const b64 = await readAsBase64(file);
-    clearPaste();
-    pasted = { b64, url: URL.createObjectURL(file) };
-    $("pimg").src = pasted.url;
-    $("pinfo").textContent = `${fmtSize(file.size)} \u00B7 add a caption and press Enter`;
-    $("pastebar").hidden = false;
-    $("input").focus();
-  } catch (_) { toast("Couldn't read the pasted image"); }
+  stagePicture(file);
 }
 document.addEventListener("paste", onPaste);
 
 async function sendPasted(caption) {
-  const p = pasted, to = current.jid;
+  const p = pasted, to = current.jid, reply_id = takeReply().reply_id;
   clearPaste();
+  let data = "";
+  if (!p.path) try { data = await readAsBase64(p.blob); } catch (_) { return toast("Couldn't read the image"); }
   toast("Sending image\u2026");
-  const r = await call({ cmd: "send_image_data", to, data: p.b64, text: caption, reply_id: takeReply().reply_id });
+  const r = await call(p.path ? { cmd: "send_file", to, path: p.path, text: caption, reply_id } : { cmd: "send_image_data", to, data, text: caption, reply_id });
   if (!r.ok) return toast("Send failed: " + r.error);
   if (r.message) onMessage(r.message);
 }
@@ -3000,7 +3047,7 @@ function cancelRecording() {
 
 function stopPreview() {
   if (pv) { try { pv.src.stop(); } catch (_) { /* already stopped */ } pv.ctx.close?.(); pv = null; }
-  $("recpv").textContent = "\u25B6";
+  $("recpv").replaceChildren(ico("play"));
 }
 
 async function decodeRecording(blob) {
@@ -3027,7 +3074,7 @@ async function togglePreview() {
     src.onended = () => { if (pv && pv.src === src) stopPreview(); };
     pv = { ctx, src };
     src.start();
-    $("recpv").textContent = "\u275A\u275A";
+    $("recpv").replaceChildren(ico("pause"));
   } catch (e) { ctx.close?.(); toast("Cannot preview: " + (e.message || e)); }
 }
 
@@ -3129,6 +3176,8 @@ function chatActionsCard(c) {
     c.archived ? null : actRow(c.pinned ? "Pinned" : "Pin chat", "Keeps it at the top of your chat list, also on your phone.", pillBtn(c.pinned ? "Unpin" : "Pin", () => { closeModal(); setPinned(c, !c.pinned); }, "ghost")),
     actRow(c.archived ? "Archived" : "Archive chat", c.archived ? "It is hidden from your main chat list." : "Hide it from the main list, also on your phone. New messages still arrive.",
       pillBtn(c.archived ? "Unarchive" : "Archive", async () => { await setArchived(c, !c.archived); closeModal(); }, "ghost")),
+    actRow("Media, files and links", "Everything from this chat that is stored on this computer.", pillBtn("Open", () => openGallery(c), "ghost")),
+    actRow("Starred messages", "The ones you starred in this chat, here or on your phone.", pillBtn("Open", () => openStarred(c), "ghost")),
     freakRow(),
     h("button", { type: "button", class: "irow-danger", onclick: () => askDeleteChat(c) }, "Delete chat from this app"));
 }
@@ -3282,11 +3331,12 @@ const FORWARD_MAX = 5, FORWARDED_OFTEN = 5;
 const FORWARDABLE = ["text", "image", "video", "audio", "document", "sticker", "location", "contact"];
 function canForward(m) { return FORWARDABLE.includes(m.kind) && !(m.kind === "location" && m.media?.live); }
 
-function openForward(m) {
-  const max = m.fwd >= FORWARDED_OFTEN ? 1 : FORWARD_MAX, picked = new Map(); // jid -> name
+// what: a message or several of them. after: called once you chose where to.
+function openForward(what, after) {
+  const ms = [].concat(what), max = ms.some((m) => m.fwd >= FORWARDED_OFTEN) ? 1 : FORWARD_MAX, picked = new Map(); // jid -> name
   const q = h("input", { type: "text", placeholder: "Search chats and contacts" });
   const list = h("div", { class: "mlist fwlist" });
-  const send = h("button", { type: "button", class: "psend", disabled: true, onclick: () => { closeModal(); forwardTo(m, [...picked]); } }, "Forward");
+  const send = h("button", { type: "button", class: "psend", disabled: true, onclick: () => { closeModal(); after?.(); forwardTo(ms, [...picked]); } }, "Forward");
   const sync = () => {
     send.disabled = !picked.size;
     send.textContent = picked.size ? "Forward to " + [...picked.values()].join(", ") : "Forward";
@@ -3323,20 +3373,22 @@ function openForward(m) {
   paint();
 }
 
-async function forwardTo(m, targets) {
+async function forwardTo(ms, targets) {
   const sent = await Promise.all(targets.map(async ([jid, name]) => {
-    const r = await call({ cmd: "forward", chat: m.chat, msg_id: m.id, to: jid });
-    if (!r.ok) { toast(`Could not forward to ${name}: ${r.error}`); return null; }
     const c = chatFor(jid);
     if (!c.name) c.name = name;
-    onMessage(r.message);
+    for (const m of ms) { // one after the other, so they arrive in order
+      const r = await call({ cmd: "forward", chat: m.chat, msg_id: m.id, to: jid });
+      if (!r.ok) { toast(`Could not forward to ${name}: ${r.error}`); return null; }
+      onMessage(r.message);
+    }
     return c;
   }));
   const ok = sent.filter(Boolean);
   if (!ok.length) return;
   playSfx("send");
   if (ok.length === targets.length) toast("Forwarded to " + ok.map(display).join(", "));
-  if (targets.length === 1 && ok[0] !== current) openChat(ok[0]);
+  if (targets.length === 1 && ok[0] !== current && !PhotoViewer.isOpen) openChat(ok[0]);
 }
 // ---- settings panel -------------------------------------------------------------
 
@@ -3401,6 +3453,14 @@ const freakRow = () => {
   });
 };
 const closeRow = () => switchRow("Hide to tray when closing", "Off: the close button quits WaChat completely, so you stop receiving messages.", prefs.closeHides, (v) => setPref("closeHides", v));
+// Windows itself keeps this one, so ask for it instead of remembering it.
+function startRow() {
+  const row = switchRow("Start with Windows", "Opens WaChat in the tray when you sign in, so messages arrive right away.", false, async (v) => {
+    try { await invoke("set_autostart", { on: v }); } catch (e) { toast("Could not change it: " + e); return false; }
+  });
+  invoke("get_autostart").then((on) => { row.querySelector("input").checked = on; }, () => {});
+  return row;
+}
 
 // ---- settings: one window with tabs ----
 let settingsTab = "appearance";
@@ -3548,13 +3608,15 @@ function settingsPage(tab) {
     case "privacy":
       return [sec("Privacy"),
         switchRow("Send read receipts", "When off, people don\u2019t see when you read their messages. Your phone\u2019s own setting is separate.", sendReceipts, (v) => setReceipts(v)),
-        switchRow("Blur message previews", "Hides the last-message line in the chat list until you hover it. Handy when someone is looking over your shoulder.", prefs.blurPreviews, (v) => setPref("blurPreviews", v))];
+        switchRow("Blur message previews", "Hides the last-message line in the chat list until you hover it. Handy when someone is looking over your shoulder.", prefs.blurPreviews, (v) => setPref("blurPreviews", v)),
+        switchRow("Link previews", "When you type a link, WaChat opens the page from this computer to show its title and picture, and sends those along.", prefs.linkPreviews, (v) => { setPref("linkPreviews", v); noteLink(); }),
+        ...AppLock.settings()];
     case "app": {
-      const keys = [["Ctrl K", "Search chats and messages"], ["Ctrl B", "Show or hide the chat list"], ["Alt \u2190 / \u2192", "Back and forward"], ["Enter", prefs.enterSends ? "Send" : "New line (Ctrl+Enter sends)"], ["Shift Enter", "New line"], ["Esc", "Close panels and dialogs"]];
+      const keys = [["Ctrl K", "Search chats and messages"], ["Ctrl B", "Show or hide the chat list"], ["Alt \u2190 / \u2192", "Back and forward"], ["Enter", prefs.enterSends ? "Send" : "New line (Ctrl+Enter sends)"], ["Shift Enter", "New line"], ["Ctrl F", "Search in the open chat"], ["Ctrl L", "Lock WaChat, if the app lock is on"], ["Esc", "Close panels and dialogs"]];
       return [sec("Updates"),
         switchRow("Check for updates", "Looks at this project's GitHub releases when the app starts and every few hours. Only the version number is compared.", prefs.updateCheck, (v) => setPref("updateCheck", v)),
         updateRow(),
-        sec("Window"), closeRow(),
+        sec("Window"), startRow(), closeRow(),
         sec("Keyboard shortcuts"),
         h("div", { class: "keys" }, keys.map(([k, d]) => h("div", { class: "krow" }, h("kbd", {}, k), h("span", {}, d)))),
         sec("Reset"),
@@ -3715,6 +3777,7 @@ function openMePanel() {
       toast(r.ok ? "Profile picture removed" : "Couldn\u2019t remove it: " + r.error);
     }, "danger") : null,
     phone ? act("Copy my number", () => { navigator.clipboard?.writeText("+" + phone); pop.remove(); toast("Number copied"); }) : null,
+    AppLock.on ? act("Lock WaChat", () => { pop.remove(); AppLock.lock(); }) : null,
     h("div", { class: "mpsep" }),
     dndRow(), freakRow());
   document.body.appendChild(pop);
@@ -3730,7 +3793,7 @@ tbmenu.onclick = (e) => {
   const a = e.target.dataset?.a;
   if (!a) return;
   tbmenu.hidden = true;
-  if (a === "home") goHome(); else if (a === "new") openNewChat(); else if (a === "stories") setTab(true); else if (a === "settings") openSettings();
+  if (a === "home") goHome(); else if (a === "new") openNewChat(); else if (a === "stories") setTab(true); else if (a === "starred") openStarred(); else if (a === "scheduled") openScheduledList(); else if (a === "settings") openSettings();
 };
 document.addEventListener("click", (e) => { if (!tbmenu.hidden && !tbmenu.contains(e.target)) tbmenu.hidden = true; });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") tbmenu.hidden = true; });
@@ -3856,7 +3919,7 @@ async function viewPicture(c) {
     if (!r.ok) { toast("Couldn't load the picture: " + r.error); return; }
     if (!r.path) { toast("No profile picture to show"); return; }
     $("toast").hidden = true;
-    openLightbox(convertFileSrc(r.path));
+    PhotoViewer.open({ items: [{ load: async () => convertFileSrc(r.path), title: display(c) }] });
   } catch (e) { toast(String(e.message || e)); }
 }
 
@@ -3869,7 +3932,7 @@ function closeChatMenu() {
 }
 function chatMenu(e, c) {
   closeChatMenu();
-  const items = [];
+  const items = [["Media and files", () => openGallery(c)]];
   if (avatarURL.get(c.jid) !== "") items.push(["View profile picture", () => viewPicture(c)]); // "" = known to have none
   if (c.unread) items.push(["Mark as read", () => { c.unread = 0; call({ cmd: "read", chat: c.jid }); renderChats(); }]);
   if (isChannel(c.jid)) {
@@ -3882,13 +3945,18 @@ function chatMenu(e, c) {
     items.push([c.archived ? "Unarchive" : "Archive", () => setArchived(c, !c.archived)]);
     items.push(["Delete chat", () => askDeleteChat(c), "danger"]);
   }
+  showMenu(items, e.clientX, e.clientY);
+}
+// items: [[text, function, css class]]
+function showMenu(items, left, top) {
+  closeChatMenu();
   const menu = h("div", { class: "cmenu", role: "menu" }, items.map(([t, fn, kind]) =>
     h("button", { type: "button", role: "menuitem", class: kind || "", onclick: () => { closeChatMenu(); fn(); } }, t)));
   document.body.appendChild(menu);
   chatMenuEl = menu;
   const w = menu.offsetWidth || 190, hgt = menu.offsetHeight || 120;
-  menu.style.left = Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + "px";
-  menu.style.top = Math.max(8, Math.min(e.clientY, innerHeight - hgt - 8)) + "px";
+  menu.style.left = Math.max(8, Math.min(left, innerWidth - w - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(top, innerHeight - hgt - 8)) + "px";
   const off = (ev) => { if (!menu.contains(ev.target)) closeChatMenu(); };
   const key = (ev) => { if (ev.key === "Escape") closeChatMenu(); };
   document.addEventListener("pointerdown", off, true);
@@ -3943,6 +4011,7 @@ async function onCall(m) {
 }
 function notifyCall(m, text) {
   const c = chatFor(m.chat);
+  if (AppLock.locked) return notifyText(c, text);
   const note = { kind: "text", text, is_group: false };
   try {
     if (prefs.notifStyle === "custom") showToast(c, note, { noChat: true }).catch(() => {});
@@ -4050,7 +4119,7 @@ $("msgs").addEventListener("scroll", closeReactPicker, { passive: true });
 function pollEl(m) {
   const opts = m.media?.options || [], votes = m.votes || {}, mine = votes.me || [];
   const voters = Object.keys(votes).length;
-  const wrap = h("div", { class: "poll" }, h("div", { class: "pq" }, "\u{1F4CA} " + (m.text || "Poll")),
+  const wrap = h("div", { class: "poll" }, h("div", { class: "pq" }, ico("poll", 16), m.text || "Poll"),
     h("div", { class: "phint" }, m.media?.multi ? "Select one or more" : "Select one"));
   opts.forEach((name, i) => {
     const who = Object.entries(votes).filter(([, v]) => v.includes(i)).map(([u]) => (u === "me" ? "You" : nameOf(u)));
@@ -4123,10 +4192,11 @@ let attMenu = null;
 function closeAttachMenu() { attMenu?.remove(); attMenu = null; }
 function toggleAttachMenu() {
   if (attMenu) return closeAttachMenu();
-  const item = (text, fn) => h("button", { type: "button", onclick: () => { closeAttachMenu(); fn(); } }, text);
+  const item = (icon, text, fn) => h("button", { type: "button", onclick: () => { closeAttachMenu(); fn(); } }, ico(icon), text);
   attMenu = h("div", { class: "attmenu" },
-    item("\u{1F4CE}  Photo or file", async () => sendFiles(await pickFiles({}))),
-    item("\u{1F4CA}  Poll", openPollModal));
+    item("photo", "Photo or file", async () => attachFiles(await pickFiles({}))),
+    item("poll", "Poll", openPollModal),
+    item("clock", "Schedule message", openSchedule));
   document.body.appendChild(attMenu);
   const r = $("attach").getBoundingClientRect?.() || { left: 0, top: 0 };
   attMenu.style.left = r.left + "px";
@@ -4169,11 +4239,17 @@ async function csJump(pos) {
   const hit = csHits[pos], c = current;
   if (!hit || !c) return;
   csPos = pos; csCount();
-  for (let guard = 0; !curMsgs.some((x) => x.id === hit.id) && !cacheDone.has(c.jid) && guard < 300 && current === c; guard++) await loadOlderCached(500);
-  if (current !== c || csHits[pos] !== hit) return;
-  const i = curMsgs.findIndex((x) => x.id === hit.id), el = $("msgs").children[i];
+  await showMessage(c, hit.id, () => csHits[pos] === hit, (el) => { clearMarks(); markText(el, csQuery); });
+}
+// Scroll the open chat to a message, loading older ones until it is there.
+async function showMessage(c, id, wanted = () => true, found = null) {
+  for (let guard = 0; !curMsgs.some((x) => x.id === id) && !cacheDone.has(c.jid) && guard < 300 && current === c; guard++) await loadOlderCached(500);
+  if (current !== c || !wanted()) return;
+  const i = curMsgs.findIndex((x) => x.id === id);
+  let el = $("msgs").children[i];
   if (!el) return toast("That message is no longer in this chat");
-  clearMarks(); markText(el, csQuery);
+  found?.(el);
+  if (el.classList.contains("albm")) el = [...$("msgs").children].slice(i).find((x) => x.classList.contains("album")) || el; // a photo in the grid of a later one
   const box = $("msgs"), er = el.getBoundingClientRect?.(), br = box.getBoundingClientRect?.();
   if (er && br) {
     const by = er.top - br.top - (br.height - er.height) / 2;
