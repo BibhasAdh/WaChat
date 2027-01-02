@@ -208,7 +208,7 @@ func uploadCached(ctx context.Context, data []byte, mt whatsmeow.MediaType) (wha
 			up, err = wa.Upload(ctx, data, mt)
 		}
 		fmt.Fprintf(os.Stderr, "upload: %d KB in %d ms (err=%v)\n", len(data)/1024, time.Since(t).Milliseconds(), err)
-		if err == nil {
+		if err == nil && !onceFrom(ctx) { // (the key to a one-time photo is not kept)
 			putUpload(key, up)
 		}
 		return up, err
@@ -278,6 +278,11 @@ func sendFileEx(ctx context.Context, to types.JID, path, caption string, gif boo
 		kind, wmt = "image", whatsmeow.MediaImage
 	case strings.HasPrefix(mt, "video/"):
 		kind, wmt = "video", whatsmeow.MediaVideo
+	}
+	if onceFrom(ctx) {
+		if err := onceAllowed(to, kind); err != nil {
+			return msgRow{}, err
+		}
 	}
 	up, err := uploadCached(ctx, data, wmt)
 	if err != nil {
@@ -349,6 +354,10 @@ func finishSend(ctx context.Context, to types.JID, msg *waE2E.Message, sub proto
 			setContext(msg, ci)
 		}
 	}
+	once := onceFrom(ctx)
+	if once {
+		msg = wrapOnce(msg)
+	}
 	t := time.Now()
 	resp, err := sendMsg(ctx, to, msg)
 	fmt.Fprintf(os.Stderr, "send %s: %d ms (err=%v)\n", kind, time.Since(t).Milliseconds(), err)
@@ -362,7 +371,13 @@ func finishSend(ctx context.Context, to types.JID, msg *waE2E.Message, sub proto
 	}
 	m := msgRow{ID: resp.ID, Chat: to.String(), Sender: self, FromMe: true, IsGroup: to.Server == types.GroupServer,
 		TS: resp.Timestamp.Unix(), Kind: kind, Text: caption, Media: &meta, Reply: quote, raw: raw}
-	if _, err := saveMessage(m); err != nil {
+	if once { // like one we receive: only a placeholder stays
+		m.Kind, m.Text, m.Media, m.raw = "viewonce", "", &mediaMeta{Mime: meta.Mime}, nil
+	} else if p, ok := sub.(interface{ GetJPEGThumbnail() []byte }); ok {
+		m.thumb = p.GetJPEGThumbnail()
+		m.ThumbURI = jpegURI(m.thumb)
+	}
+	if _, err := saveMessage(m); err != nil || once {
 		return m, err
 	}
 	// Seed the cache so our own media shows instantly without a download.

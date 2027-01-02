@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS star_sync(chat TEXT NOT NULL, id TEXT NOT NULL, value
 CREATE TABLE IF NOT EXISTS scheduled(
   id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, text TEXT NOT NULL, mentions TEXT NOT NULL, url TEXT NOT NULL,
   ts INTEGER NOT NULL, msg_id TEXT NOT NULL, problem TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS pins(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY(chat, id));
 CREATE TABLE IF NOT EXISTS motion(chat TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, raw BLOB NOT NULL, PRIMARY KEY(chat, id));
 CREATE TABLE IF NOT EXISTS channels(
   jid TEXT PRIMARY KEY, name TEXT NOT NULL, descr TEXT NOT NULL, subs INTEGER NOT NULL, verified INTEGER NOT NULL,
@@ -69,7 +70,7 @@ CREATE TABLE IF NOT EXISTS flag_sync(
 		}
 	}
 	// See chatflags.go. phone_flags: the phone's settings for this chat were taken over.
-	for _, col := range []string{"archived", "pinned", "muted_until", "phone_flags"} {
+	for _, col := range []string{"archived", "pinned", "muted_until", "phone_flags", "marked"} {
 		if _, e := db.Exec("ALTER TABLE chats ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0"); e != nil && !strings.Contains(e.Error(), "duplicate column") {
 			return e
 		}
@@ -272,14 +273,17 @@ func chatName(jid string) string {
 	return n
 }
 
-func markRead(jid string) {
+// markRead is you reading a chat. It reports whether the chat had been marked as unread, which the phone should hear of.
+func markRead(jid string) (wasMarked bool) {
 	_, _ = db.Exec(`UPDATE chats SET unread=0 WHERE jid=?`, jid)
+	_ = db.QueryRow(`SELECT marked<>0 FROM chats WHERE jid=?`, jid).Scan(&wasMarked)
+	return wasMarked && setFlag(jid, flagUnread, 0, time.Now()) == nil
 }
 
 // listChats returns the newest chats and every pinned one. Chats without messages (ts 0) are included if they are muted
 // or archived, so the UI knows about that when the first message arrives.
 func listChats() []map[string]any {
-	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread,archived,pinned,muted_until FROM chats
+	rows, err := db.Query(`SELECT jid,name,last_text,last_ts,unread,archived,pinned,muted_until,marked FROM chats
 WHERE last_ts>0 OR archived<>0 OR pinned<>0 OR muted_until<>0 ORDER BY pinned>0 DESC, last_ts DESC LIMIT 500`)
 	if err != nil {
 		return nil
@@ -289,9 +293,9 @@ WHERE last_ts>0 OR archived<>0 OR pinned<>0 OR muted_until<>0 ORDER BY pinned>0 
 	for rows.Next() {
 		var jid, name, last string
 		var ts, unread, pinned, muted int64
-		var archived bool
-		if rows.Scan(&jid, &name, &last, &ts, &unread, &archived, &pinned, &muted) == nil {
-			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread, "archived": archived, "pinned": pinned, "muted": muted})
+		var archived, marked bool
+		if rows.Scan(&jid, &name, &last, &ts, &unread, &archived, &pinned, &muted, &marked) == nil {
+			out = append(out, map[string]any{"jid": jid, "name": name, "last": last, "ts": ts, "unread": unread, "archived": archived, "pinned": pinned, "muted": muted, "marked": marked})
 		}
 	}
 	return out
@@ -539,9 +543,10 @@ func deleteChatLocal(jid string) {
 		`DELETE FROM transcripts WHERE chat=?`,
 		`DELETE FROM motion WHERE chat=?`,
 		`DELETE FROM star_sync WHERE chat=?`,
+		`DELETE FROM pins WHERE chat=?`,
 		`DELETE FROM scheduled WHERE chat=?`,
 	} {
 		_, _ = db.Exec(q, jid)
 	}
-	_, _ = db.Exec(`UPDATE chats SET last_text='', last_ts=0, unread=0, archived=0 WHERE jid=?`, jid)
+	_, _ = db.Exec(`UPDATE chats SET last_text='', last_ts=0, unread=0, archived=0, marked=0 WHERE jid=?`, jid)
 }

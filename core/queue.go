@@ -55,9 +55,9 @@ func (s *sendQueue) drain() {
 // ordered says which commands change a chat's message order, and which chat they belong to.
 func ordered(c command) (string, bool) {
 	switch c.Cmd {
-	case "send_text", "send_file", "send_sticker", "send_gif", "send_voice", "send_voice_opus", "send_image_data", "send_poll", "forward", "post_story", "story_reply":
+	case "send_text", "send_file", "send_sticker", "send_gif", "send_voice", "send_voice_opus", "send_image_data", "send_poll", "forward", "post_story", "story_reply", "send_location", "send_contacts", "send_video_note":
 		return c.To, c.To != ""
-	case "edit_msg":
+	case "edit_msg", "pin_msg":
 		return c.Chat, c.Chat != ""
 	}
 	return "", false

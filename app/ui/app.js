@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const chats = new Map(); // jid -> {jid,name,last,ts,unread}
 let current = null;     // chat object
 let curMsgs = [];       // messages of the open chat, oldest first
+const msgEls = $("msgs").getElementsByClassName("m"); // their elements, in the same order (#msgs also has lines between them)
 let nextId = 1;
 const pending = new Map();
 
@@ -38,7 +39,7 @@ const LABELS = { sticker: "[sticker]", image: "[image]", video: "[video]", audio
 const onceWord = (m) => { const mt = m.media?.mime || ""; return /^video\//.test(mt) ? "video" : /^audio\//.test(mt) ? "voice message" : mt ? "photo" : "photo or video"; };
 // One line about a message, for the chat list, popups and quotes. preview() in the core (store.go) says the same.
 function label(m) {
-  const x = m.media || {}, t = m.text ? mentionText(m) : "";
+  const x = m.media || {}, t = m.text ? plainText(mentionText(m)) : "";
   switch (m.kind) {
     case "poll": return "\u{1F4CA} " + (m.text || "Poll");
     case "location": return "\u{1F4CD} " + (t || (x.live ? "Live location" : "Location"));
@@ -83,7 +84,7 @@ function updateTicks() {
   for (let i = 0; i < curMsgs.length; i++) {
     const m = curMsgs[i];
     if (!m.from_me) continue;
-    const el = box.children[i];
+    const el = msgEls[i];
     if (!el) continue;
     const old = el.querySelector(".tick");
     if (i !== last) { old?.remove(); continue; }
@@ -151,7 +152,7 @@ function quoteEl(r) {
   q.lastChild.replaceChildren(...previewLine(label(r) || "Message"));
   q.onclick = () => {
     if (r.story) return;
-    const el = [...$("msgs").children].find((x) => x.dataset.id === r.id);
+    const el = [...msgEls].find((x) => x.dataset.id === r.id);
     if (!el) return toast("Original message is not loaded");
     // Scroll only the message list. scrollIntoView() would also scroll the clipped app frame and shove the whole UI up.
     const box = $("msgs"), er = el.getBoundingClientRect(), br = box.getBoundingClientRect();
@@ -180,6 +181,7 @@ function addReplyBtn(d, m) {
   if (canForward(m)) btns.push(mk("a-fwd", "Forward", "forward", () => openForward(m)));
   if (m.kind === "image" || m.kind === "video" || m.kind === "sticker") btns.push(mk("a-save", m.kind === "image" ? "Save image" : "Save", "save", () => saveMedia(m)));
   if (!post) btns.push(mk("a-star", m.starred ? "Unstar" : "Star", "star", () => starMessages([m], !m.starred)));
+  if (!post) btns.push(mk("a-pin", isPinned(m) ? "Unpin" : "Pin", "pin", () => togglePin(m)));
   btns.push(mk("a-sel", "Select", "select", () => startSelect(m)));
   if (m.kind === "image" || (m.kind === "video" && m.media?.gif)) btns.push(mk("a-stk", "Save as sticker", "sticker", () => makeSticker(m)));
   if (canEdit(m)) btns.push(mk("a-edit", "Edit", "edit", () => startEdit(m)));
@@ -285,7 +287,9 @@ function removeMessage(chat, id) {
   if (i < 0) return;
   const wasImg = curMsgs[i].kind === "image";
   curMsgs.splice(i, 1);
-  $("msgs").children[i]?.remove();
+  for (const b of msgEls[i]?.querySelectorAll(".agrid > .box") || []) if (b._owner !== msgEls[i]) b._owner?.insertBefore(b, b._owner.querySelector(":scope > .cap, :scope > .tick")); // it showed the other photos of its album too
+  msgEls[i]?.remove();
+  paintMarks();
   if (wasImg) regroupAlbums();
   if (picked?.delete(id)) { if (picked.size) paintSelect(); else stopSelect(); }
   if (replyTo && replyTo.id === id) clearReply?.();
@@ -310,6 +314,10 @@ function takeReply() {
   return { reply_id: q.id, reply: { id: q.id, sender: q.from_me ? [...selfUsers][0] || "" : q.sender, kind: q.kind, text: q.text } };
 }
 function clearReply() { replyTo = null; stopEditing(); $("replybar").classList.remove("editing"); $("replybar").hidden = true; }
+// For what is sent from a dialog to chat c: the id it answers, without clearing the bar yet. clearReplyTo does that once it
+// was sent, so a failed one can be tried again.
+const replyIdFor = (c) => (current === c && replyTo && !editing ? replyTo.id : undefined);
+function clearReplyTo(id) { if (id && replyTo?.id === id && !editing) clearReply(); }
 // While a message is being edited the box holds its text. Afterwards it gets back what you were writing before.
 function stopEditing() {
   if (!editing) return;
@@ -346,7 +354,7 @@ function onEdited(m) {
     if (i >= 0) {
       const x = curMsgs[i];
       x.text = m.text; x.edited = true;
-      const old = $("msgs").children[i];
+      const old = msgEls[i];
       if (old) { const el = msgEl(x); if (actsOpen === old) actsOpen = null; old.replaceWith(el); fixRuns(i - 1, i + 1); updateTicks(); }
     }
   }
@@ -383,7 +391,7 @@ function paintAvatar(el, c) {
     el.style.background = "none";
     el.appendChild(i);
   } else {
-    el.style.background = `hsl(${hue(c.jid)} 45% 40%)`;
+    el.style.background = ""; // (the grey of .av)
     if (c.jid.endsWith("@g.us")) el.append(ico("people", 20)); else el.textContent = initial(display(c));
   }
 }
@@ -455,13 +463,14 @@ function fixRuns(from, to) {
     const m = curMsgs[i];
     const n = curMsgs[i + 1];
     const end = !n || senderKey(n) !== senderKey(m) || n.ts - m.ts > RUN_GAP;
-    const el = box.children[i];
+    const el = msgEls[i];
     el?.classList?.toggle("tend", end);
     if (m.from_me) continue;
     const mav = el?.querySelector(":scope > .mav");
     if (!mav) continue;
     mav.style.visibility = !n || senderKey(n) !== senderKey(m) ? "visible" : "hidden";
   }
+  paintMarks();
 }
 const clockText = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -474,7 +483,7 @@ function regroupAlbums() {
   for (const g of [...box.querySelectorAll(".agrid")]) {
     for (const b of [...g.children]) {
       const o = b._owner;
-      if (o) o.insertBefore(b, o.querySelector(":scope > .cap, :scope > .tick"));
+      if (o) o.insertBefore(b, o.querySelector(":scope > .cap, :scope > .rx, :scope > .mtime, :scope > .tick"));
     }
     g.remove();
   }
@@ -489,7 +498,7 @@ function regroupAlbums() {
       run.push(++j);
     }
     if (run.length > 1) {
-      const els = run.map((k) => box.children[k]);
+      const els = run.map((k) => msgEls[k]);
       const host = els[els.length - 1];
       if (els.every(Boolean)) {
         const grid = document.createElement("div");
@@ -501,7 +510,7 @@ function regroupAlbums() {
           grid.appendChild(b);
           if (el !== host) el.classList.add("albm");
         });
-        host.insertBefore(grid, host.querySelector(":scope > .cap, :scope > .tick"));
+        host.insertBefore(grid, host.querySelector(":scope > .cap, :scope > .rx, :scope > .mtime, :scope > .tick"));
         host.classList.add("album");
       }
     }
@@ -530,6 +539,7 @@ function chatRow(c) {
   d.title = display(c); // shows the name when the list is collapsed to avatars
   const b = d.querySelector(".badge");
   if (c.unread) { b.hidden = false; b.textContent = c.unread; }
+  else if (c.marked) { b.hidden = false; b.classList.add("dot"); b.title = "Marked as unread"; }
   const pEl = d.querySelector(".p"), tl = typingLabel(c), draft = c !== current && drafts.get(c.jid);
   pEl.replaceChildren(...(tl ? [tl] : draft ? [draft.text.replace(/\s+/g, " ")] : previewLine(c.last || "")));
   d.querySelector(".cflags").before(h("time", {}, c.ts ? chatTime(c.ts) : ""));
@@ -564,6 +574,7 @@ function setListView(v) { // "chats", "comm" or "chan"
   $("tab-chan").classList?.toggle("on", chanView);
   searchEverywhere();
   renderChats();
+  backToInput();
 }
 function updateCommBadge() {
   const b = $("commbadge");
@@ -628,14 +639,14 @@ function updateChanBadge() {
 function renderChannels(frag, q) {
   visible = [];
   const note = (text) => frag.appendChild(h("div", { class: "cnote" }, text));
-  frag.appendChild(h("button", { type: "button", class: "cpill chanadd", title: "Follow a channel", onclick: openFollowChannel }, "+ Follow a channel"));
+  frag.appendChild(h("button", { type: "button", class: "cpill chanadd", title: "Follow a channel", onclick: openFollowChannel }, ico("plus", 15), "Follow a channel"));
   if (!channels) return note(chanError ? "Could not load your channels: " + chanError : "Loading channels\u2026");
   if (!channels.length) return note("You do not follow any channels yet.");
   const rows = channels.filter((x) => !q || x.name.toLowerCase().includes(q)).map((x) => [x, chatFor(x.jid)]).sort((a, b) => b[1].ts - a[1].ts);
   for (const [x, c] of rows) {
     visible.push(c);
     const row = chatRow(c);
-    if (x.verified) row.querySelector(".n span").append(h("i", { class: "vtick", title: "Verified" }, "\u2713"));
+    if (x.verified) row.querySelector(".n span").append(h("i", { class: "vtick", title: "Verified" }, ico("check", 10)));
     if (!c.last) row.querySelector(".p").textContent = followers(x.subs);
     frag.appendChild(row);
   }
@@ -675,7 +686,7 @@ function onChannelStats(ev) {
     if (!m) continue;
     m.views = Math.max(m.views || 0, it.views || 0);
     if (it.rx_counts) m.rx_counts = it.rx_counts;
-    const t = $("msgs").children[curMsgs.indexOf(m)]?.querySelector(":scope > .mtime");
+    const t = msgEls[curMsgs.indexOf(m)]?.querySelector(":scope > .mtime");
     if (t) t.textContent = timeText(m);
     repaintSocial(m);
   }
@@ -736,7 +747,7 @@ function openFollowChannel() {
       await loadChannels();
       open();
     } }, r.following ? "Open channel" : "Follow");
-    res.replaceChildren(h("div", { class: "chanfound" }, h("b", {}, x.name + (x.verified ? " \u2713" : "")), h("small", {}, followers(x.subs)), x.desc ? h("p", {}, x.desc) : null), btn);
+    res.replaceChildren(h("div", { class: "chanfound" }, h("b", {}, x.name, x.verified ? h("i", { class: "vtick", title: "Verified" }, "\u2713") : null), h("small", {}, followers(x.subs)), x.desc ? h("p", {}, x.desc) : null), btn);
   };
   q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } };
   openModal(h("h2", {}, "Follow a channel"), q, h("button", { type: "button", class: "padd", onclick: find }, "Find channel"), res);
@@ -754,17 +765,23 @@ function renderChats() {
     const frag = document.createDocumentFragment();
     const q = $("search").value.trim().toLowerCase();
     let unread = 0;
-    for (const c of chats.values()) if (!isChannel(c.jid)) unread += c.unread;
+    let marked = false;
+    for (const c of chats.values()) if (!isChannel(c.jid)) { unread += c.unread; marked ||= !!c.marked; }
     if (unread !== lastUnread) { lastUnread = unread; invoke("set_unread", { count: unread }); }
     const listed = [...chats.values()].filter((c) => !isChannel(c.jid) && (c.ts > 0 || c === current) && (!q || display(c).toLowerCase().includes(q)));
     const arch = listed.filter((c) => c.archived && c.ts > 0);
     if (!arch.length && showArchived) showArchived = false;
     // Archived chats stay out of the main list (unless you search) and sit behind one "Archived" row.
-    visible = (q ? listed : listed.filter((c) => (showArchived ? c.archived : !c.archived))).sort(pinnedFirst);
-    updateChatHead(arch, chanView ? channelUnread() : unread);
+    const filtered = !q && !showArchived && !chanView && !commView;
+    visible = (q ? listed : listed.filter((c) => (showArchived ? c.archived : !c.archived) && (!filtered || inFilter(c)))).sort(pinnedFirst);
+    paintFilters(filtered);
+    updateChatHead(arch, chanView ? channelUnread() : unread || marked);
     if (chanView) renderChannels(frag, q);
     else if (commView) renderCommunities(frag, q);
-    else for (const c of visible) frag.appendChild(chatRow(c));
+    else {
+      for (const c of visible) frag.appendChild(chatRow(c));
+      if (filtered && !visible.length && filterNote()) frag.append(h("div", { class: "cnote" }, filterNote()));
+    }
     renderHits(frag);
     updateCommBadge();
     updateChanBadge();
@@ -873,9 +890,8 @@ function mediaBox(m, max) {
 // One-time photos, videos and voice notes: only a placeholder. They are meant to be seen once, on the phone.
 function renderOnce(m, d) {
   d.classList.add("once");
-  const ic = h("span", { class: "onceic" });
-  ic.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-dasharray="3.2 3.2"/><path d="M10.4 9.6 12.4 8.2v7.6"/></svg>';
-  d.append(ic, h("div", { class: "oncet" }, h("b", {}, "One-time " + onceWord(m)), h("small", {}, "Open it on your phone")));
+  const ic = h("span", { class: "onceic" }, ico("once", 20));
+  d.append(ic, h("div", { class: "oncet" }, h("b", {}, "One-time " + onceWord(m)), h("small", {}, m.from_me ? "Sent for viewing once" : "Open it on your phone")));
 }
 
 function renderSticker(m, d) {
@@ -892,7 +908,7 @@ function renderSticker(m, d) {
   }
   if (m.pending) d.classList.add("pending");
   const star = document.createElement("button");
-  star.className = "star"; star.title = "Save sticker"; star.textContent = "★";
+  star.className = "star"; star.title = "Save sticker"; star.append(ico("star", 16));
   star.onclick = async (e) => {
     e.stopPropagation();
     const r = await call({ cmd: "save_sticker", chat: m.chat, msg_id: m.id });
@@ -929,8 +945,8 @@ function onMotion(ev) {
 function renderNote(m, d) {
   d.classList.add("vnote");
   const box = h("div", { class: "box" }), play = h("div", { class: "play" });
-  const idle = "\u25B6" + (m.media.dur ? " " + fmtDur(m.media.dur) : "");
-  play.textContent = idle;
+  const idle = () => play.replaceChildren(ico("play", 14), m.media.dur ? fmtDur(m.media.dur) : "");
+  idle();
   if (m.thumb) box.append(h("img", { src: m.thumb }));
   box.append(play);
   let v = null;
@@ -942,12 +958,12 @@ function renderNote(m, d) {
       if (v) return; // clicked twice while it was loading
       v = h("video", { src, playsInline: true });
       v.onplay = () => { play.textContent = ""; };
-      v.onpause = () => { play.textContent = idle; };
+      v.onpause = idle;
       v.onended = () => { v.currentTime = 0; };
       box.querySelector("img")?.remove();
       box.prepend(v);
       await v.play();
-    } catch (e) { play.textContent = "\u26A0"; toast("Could not play it: " + (e.message || e)); }
+    } catch (e) { play.replaceChildren(ico("warn", 16)); toast("Could not play it: " + (e.message || e)); }
   };
   d.appendChild(box);
 }
@@ -1099,7 +1115,7 @@ function renderAudio(m, d) {
       a.onplay = setIcon; a.onpause = setIcon;
       a.onended = () => { a.currentTime = 0; paint(); setIcon(); };
       return true;
-    } catch (e) { toast("Download failed: " + (e.message || e)); btn.textContent = "\u26A0"; return false; }
+    } catch (e) { toast("Download failed: " + (e.message || e)); btn.replaceChildren(ico("warn", 16)); return false; }
     finally { loading = false; }
   }
   btn.onclick = async () => {
@@ -1265,16 +1281,14 @@ function appendLinked(frag, s) {
 
 // Message body with tagged people highlighted and links clickable. Digits that are not real tags stay as typed.
 function renderText(m, el) {
-  const t = m.text || "";
-  if (!m.mentions?.length) {
-    if (!hasLink(t)) { el.textContent = t; return; }
-    const f = document.createDocumentFragment();
-    appendLinked(f, t);
-    el.replaceChildren(f);
-    return;
-  }
-  const us = mentionUsers(m);
-  const frag = document.createDocumentFragment();
+  const t = m.text || "", frag = document.createDocumentFragment();
+  if (!m.mentions?.length && !hasLink(t) && !mayFormat(t)) { el.textContent = t; return; }
+  const us = m.mentions?.length ? mentionUsers(m) : null;
+  formatInto(frag, t, us ? (f, s) => appendTagged(f, s, m, us) : appendLinked);
+  el.replaceChildren(frag);
+}
+// Text with links, and with names for the people in us.
+function appendTagged(frag, t, m, us) {
   let last = 0;
   for (const x of t.matchAll(MENTION_RE)) {
     if (!us.has(x[1])) continue;
@@ -1286,7 +1300,6 @@ function renderText(m, el) {
     last = x.index + x[0].length;
   }
   appendLinked(frag, t.slice(last));
-  el.replaceChildren(frag);
 }
 
 const timeText = (m) => (m.starred ? "\u2605 " : "") + (m.views ? `${fmtCount(m.views)} view${m.views === 1 ? "" : "s"} \u00B7 ` : "") + clockText(m.ts);
@@ -1385,7 +1398,7 @@ async function loadStories() {
 function setTab(open) {
   storyTab = !!open;
   $("stories").hidden = !open;
-  if (open) { renderStoryList(); loadStories(); }
+  if (open) { renderStoryList(); loadStories(); } else backToInput();
 }
 $("sclose").onclick = () => setTab(false);
 document.addEventListener("pointerdown", (e) => {
@@ -1435,7 +1448,7 @@ function openStories(gi) {
   const stage = h("div", { class: "sstage" });
   const cap = h("div", { class: "scap", hidden: true });
   const card = h("div", { class: "scard" }, bars,
-    h("div", { class: "shead" }, av, h("div", {}, h("b", {}, g.me ? "My stories" : g.name), when), h("button", { type: "button", class: "sx", title: "Close", onclick: () => closeStories() }, "\u2715")),
+    h("div", { class: "shead" }, av, h("div", {}, h("b", {}, g.me ? "My stories" : g.name), when), h("button", { type: "button", class: "icon sclosebtn", title: "Close (Esc)", ariaLabel: "Close", onclick: () => closeStories() }, ico("close"))),
     stage, cap,
     h("div", { class: "szone l", onclick: () => go(idx - 1) }), h("div", { class: "szone r", onclick: () => go(idx + 1) }));
   // Answer somebody's story, or take your own down. The story waits while you do.
@@ -1459,7 +1472,7 @@ function openStories(gi) {
   root.firstChild.onclick = (e) => { if (e.target === root.firstChild) closeStories(); };
   document.body.appendChild(root);
   let timer = 0, startedAt = 0, remaining = 0, vid = null, paused = false, token = 0;
-  sv = { root, close: () => { clearTimeout(timer); vid?.pause(); root.remove(); document.removeEventListener("keydown", onKey, true); sv = null; } };
+  sv = { root, close: () => { clearTimeout(timer); vid?.pause(); root.remove(); document.removeEventListener("keydown", onKey, true); sv = null; backToInput(); } };
 
   const fills = [...bars.children].map((i) => i.firstChild);
   const setFill = (k) => fills.forEach((f, n) => { f.style.animation = "none"; f.style.width = n < k ? "100%" : "0"; });
@@ -1566,10 +1579,10 @@ function renderHome() {
     const row = h("div", { class: "hchat", onclick: () => openChat(c) });
     const av = h("span", { class: "av" }); paintAvatar(av, c);
     if (!avatarURL.has(c.jid)) requestAvatar(c);
-    row.append(av, h("div", { class: "ct" }, h("div", { class: "n" }, display(c)), h("div", { class: "p" }, c.last || "")),
+    row.append(av, h("div", { class: "ct" }, h("div", { class: "n" }, display(c)), h("div", { class: "p" }, previewLine(c.last || ""))),
       h("div", { class: "hmeta" }, h("span", {}, chatTime(c.ts)), c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
     return row;
-  }) : [h("p", { class: "dim", style: "margin:6px 2px" }, "No chats yet. Press + to start one.")]));
+  }) : [h("p", { class: "dim", style: "margin:6px 2px" }, "No chats yet. Start one with the pencil above the chat list.")]));
 }
 
 async function refreshHomeStats() {
@@ -1601,8 +1614,10 @@ async function openChat(c) {
     stopSelect(); closeChatSearch(); cancelRecording(); closeModal(); clearReply(); saveDraft(); closeMentions(); avatarEls.clear(); stopTyping(); clearPaste();
     loadDraft(c);
   }
+  const unread = current === c && unreadFrom ? 0 : c.unread, again = current === c;
   current = c;
-  if (c.unread) { c.unread = 0; call({ cmd: "read", chat: c.jid }); }
+  if (c.unread || c.marked) markChatRead(c);
+  if (!again) { pins = []; paintPins(); }
   $("title").textContent = display(c);
   paintFreak();
   updateTypingBar();
@@ -1614,17 +1629,22 @@ async function openChat(c) {
   paintComposer();
   $("ginfo").hidden = false;
   $("ginfo").title = c.jid.endsWith("@g.us") ? "Group settings" : isChannel(c.jid) ? "Channel info" : "Chat settings";
-  $("input").focus();
+  if (!covered()) $("input").focus(); // (opened from a notification while something else is on top)
   renderChats();
-  await paintMessages(c);
+  loadPins(c);
+  await paintMessages(c, unread, again);
   if (isChannel(c.jid) && current === c) openChannel(c);
 }
 
-async function paintMessages(c) {
-  const r = await call({ cmd: "messages", chat: c.jid, limit: 100 });
+async function paintMessages(c, unread = 0, again = false) { // again: the chat was open already, so its unread line stays
+  const limit = Math.min(500, Math.max(100, unread + 40));
+  const r = await call({ cmd: "messages", chat: c.jid, limit });
   if (current !== c) return; // user switched away meanwhile
   curMsgs = r.messages || [];
-  if (curMsgs.length < 100) cacheDone.add(c.jid); else cacheDone.delete(c.jid);
+  if (unread || !again) markUnreadFrom(unread);
+  unreadSeen = viewing();
+  newBelow = 0;
+  if (curMsgs.length < limit) cacheDone.add(c.jid); else cacheDone.delete(c.jid);
   curMsgs.forEach(learn);
   loadMembers(c);
   if (c.jid.endsWith("@g.us") && !groupSize.has(c.jid)) {
@@ -1640,6 +1660,8 @@ async function paintMessages(c) {
   regroupAlbums();
   updateTicks();
   box.scrollTop = box.scrollHeight;
+  scrollToUnread();
+  belowSeen();
   updateOlder();
 }
 
@@ -1747,11 +1769,14 @@ function onMessage(m) {
       // The spring overshoots the bottom edge for a moment; in a short chat that would flash a scrollbar.
       if (fits && box.style) { box.style.overflowY = "hidden"; setTimeout(() => { box.style.overflowY = ""; }, 900); }
     }
-    box.insertBefore(el, box.children[i] || null);
+    box.insertBefore(el, msgEls[i] || null);
+    if (m.from_me) unreadFrom = null; // you answered: everything above is read
+    else if (!viewing()) { if (!unreadFrom || unreadSeen) { unreadFrom = m.id; unreadN = 0; unreadSeen = false; } unreadN++; }
     fixRuns(i - 1, i);
     if (m.kind === "image") regroupAlbums();
     updateTicks();
-    if (atBottom || m.from_me) stickBottom();
+    if (atBottom || m.from_me) stickBottom(); else newBelow++;
+    belowSeen();
     if (!m.from_me) { if (viewing()) call({ cmd: "read", chat: c.jid }); else c.unread++; }
   } else if (!m.from_me) c.unread++;
   const quiet = isChannel(m.chat) ? channelOf(m.chat)?.muted !== false : hushed(c, m);
@@ -1802,14 +1827,13 @@ listen("toast-reply", async (e) => {
   const r = await call({ cmd: "send_text", to: chat, text });
   if (!r.ok) return toast("Reply failed: " + r.error);
   playSfx("send");
-  c.unread = 0; call({ cmd: "read", chat });
+  markChatRead(c);
   onMessage({ id: r.msg_id, chat, from_me: true, is_group: chat.endsWith("@g.us"), kind: "text", text, sender: "", ts: nowTs(), noFx: true });
 });
 listen("toast-read", (e) => {
   const c = chats.get(e.payload);
   if (!c) return;
-  c.unread = 0;
-  call({ cmd: "read", chat: c.jid });
+  markChatRead(c);
   renderChats();
 });
 
@@ -1835,7 +1859,7 @@ const prefs = {
   sfx: true, sfxVol: 0.6, sfxSend: true, sfxRecv: true, sfxStyle: "pop",
   enterSends: true, clock: "auto", showTyping: true, msgSize: 14, compact: false, reduceMotion: false,
   notifs: true, notifText: true, blurPreviews: false,
-  linkPreviews: true, lockAfter: 5, lockHidden: false,
+  linkPreviews: true, emojiSuggest: true, emojiTone: 0, chatLists: [], lockAfter: 5, lockHidden: false,
   giphyKey: "", updateCheck: true, callAlerts: true,
   notifStyle: "custom", toastCorner: "br", toastSecs: 7,   // "custom" = WaChat popup, "windows" = Windows toast
 };
@@ -1872,7 +1896,7 @@ function paintFreak() {
     main.prepend(box);
   }
   const i = $("input");
-  if (i) i.placeholder = current && prefs.freakChats[current.jid] ? "Type a message \uD83D\uDE0F" : "Type a message";
+  if (i) i.placeholder = current && prefs.freakChats[current.jid] ? "Message \uD83D\uDE0F" : "Message";
 }
 
 // ---- freak mode: outgoing text gets a flirty, teasing makeover (suggestive, never explicit) ----
@@ -2067,13 +2091,13 @@ const listener = (e) => {
     case "upload": uploadProgress(m.id, m.sent, m.total); break;
     case "story": loadStories(); break;
     case "chat_flags": // muted, pinned or archived, here or on the phone
-      Object.assign(chatFor(m.jid), { archived: m.archived, pinned: m.pinned, muted: m.muted });
+      Object.assign(chatFor(m.jid), { archived: m.archived, pinned: m.pinned, muted: m.muted, marked: m.marked });
       renderChats();
       break;
     case "chat_read": chatFor(m.chat).unread = m.unread; renderChats(); break; // read on the phone
     case "sync_failed": toast(`Done here, but ${display(chatFor(m.jid))} did not change on your phone: ${m.error}`); break;
     case "chats_merged":
-      for (const [from, to] of Object.entries(m.moved || {})) moveDraft(from, to);
+      for (const [from, to] of Object.entries(m.moved || {})) { moveDraft(from, to); moveInLists(from, to); }
       for (const j of m.gone || []) chats.delete(j);
       if (current && (m.gone || []).includes(current.jid)) goHome();
       loadChats();
@@ -2084,6 +2108,7 @@ const listener = (e) => {
     case "reaction": onReaction(m); break;
     case "motion": onMotion(m); break;
     case "starred": onStarred(m); break;
+    case "pins": if (current?.jid === m.chat) loadPins(current); break;
     case "scheduled": loadScheduled(); break;
     case "poll_votes": onPollVotes(m); break;
     case "call": onCall(m); break;
@@ -2122,9 +2147,9 @@ function animateHidden(el, ms = 190) {
     configurable: true,
     get() { return el.hasAttribute("hidden") || el.classList.contains("leaving"); },
     set(v) {
+      if (v && (el.hasAttribute("hidden") || el.classList.contains("leaving"))) return; // (a second call must not stop the first from finishing)
       clearTimeout(t);
       if (v) {
-        if (el.hasAttribute("hidden") || el.classList.contains("leaving")) return;
         el.classList.add("leaving");
         t = setTimeout(() => { el.classList.remove("leaving"); el.setAttribute("hidden", ""); }, ms);
       } else { el.classList.remove("leaving"); el.removeAttribute("hidden"); }
@@ -2147,9 +2172,9 @@ function syncClock(m, serverTs) {
   let k = rest.length;
   while (k > 0 && rest[k - 1].ts > m.ts) k--;
   if (k === i) return;
-  const box = $("msgs"), el = box.children[i];
+  const box = $("msgs"), el = msgEls[i];
   curMsgs = rest; curMsgs.splice(k, 0, m);
-  if (el) { el.remove(); box.insertBefore(el, box.children[k] || null); }
+  if (el) { el.remove(); box.insertBefore(el, msgEls[k] || null); }
   fixRuns(Math.min(i, k) - 1, Math.max(i, k) + 1);
   updateTicks();
 }
@@ -2192,6 +2217,7 @@ function loadDraft(c) {
   const d = c && drafts.get(c.jid);
   $("input").value = d?.text || "";
   mentionPicks = d?.picks || [];
+  closeSuggest();
   autosize();
 }
 function moveDraft(from, to) {
@@ -2263,7 +2289,7 @@ $("composer").onsubmit = (ev) => {
     quietScroll(); // the sent tick and the message buttons are about to change the height
     m.id = r.msg_id;
     if (r.ts) syncClock(m, r.ts);
-    const i = curMsgs.indexOf(m), el = $("msgs").children[i];
+    const i = curMsgs.indexOf(m), el = msgEls[i];
     if (el) { el.dataset.id = m.id; addReplyBtn(el, m); refreshTick(m); stickBottom(); }
   });
 };
@@ -2346,7 +2372,7 @@ async function sendStickerFile(p, optimistic) {
   const r = await call({ cmd: "send_sticker", to: chat, path: p, reply_id });
   if (tmp) {
     const i = curMsgs.indexOf(tmp);
-    if (i >= 0) { curMsgs.splice(i, 1); $("msgs").children[i]?.remove(); }
+    if (i >= 0) { curMsgs.splice(i, 1); msgEls[i]?.remove(); }
   }
   if (r.ok) { if (r.message) onMessage(tmp ? { ...r.message, noFx: true } : r.message); } // (the dimmed copy already did the entrance)
   else toast("Send failed: " + r.error);
@@ -2383,7 +2409,7 @@ $("nukebtn").onclick = async () => {
 function renderStickerGrid(list) {
   const g = $("sgrid");
   if (!list.length) {
-    g.innerHTML = '<div class="empty">No stickers yet. Hover a received sticker and click ★, or use + Add with a WebP file.</div>';
+    g.replaceChildren(h("div", { class: "empty" }, "No stickers yet. Hover a sticker you received and click the star, or add WebP files below."));
     return;
   }
   g.replaceChildren(...list.map((p) => {
@@ -2393,7 +2419,7 @@ function renderStickerGrid(list) {
     const w = document.createElement("div");
     w.className = "sitem";
     const x = document.createElement("button");
-    x.type = "button"; x.className = "srm"; x.title = "Remove from favourites"; x.textContent = "\u2715";
+    x.type = "button"; x.className = "srm"; x.title = "Remove from favourites"; x.append(ico("close", 13));
     x.onclick = async (e) => {
       e.stopPropagation();
       const r = await call({ cmd: "remove_sticker", path: p });
@@ -2409,6 +2435,7 @@ $("sbtn").onclick = async () => {
   p.hidden = !p.hidden;
   if (p.hidden) return;
   $("fxpop").hidden = true; // only one of the two pop-ups at a time
+  if (panelTab === "emoji") return openEmojiTab();
   if (panelTab === "gif") return openGifTab();
   if (panelTab === "music") return openMusicTab();
   renderStickerGrid((await call({ cmd: "stickers" })).stickers || []);
@@ -2424,17 +2451,19 @@ document.addEventListener("pointerdown", (e) => {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("stickers").hidden) $("stickers").hidden = true; });
 
 // ---- GIF browser (GIPHY). Needs a free API key from developers.giphy.com, kept only on this computer. ----
-let panelTab = "stk";
+let panelTab = "emoji";
 const gif = { q: "", offset: 0, busy: false, done: false, seq: 0, hs: [0, 0] };
 function setPanelTab(t) {
   panelTab = t;
   $("tabstk").classList.toggle("on", t === "stk");
   $("tabgif").classList.toggle("on", t === "gif");
   $("tabmusic").classList.toggle("on", t === "music");
+  $("tabemoji").classList.toggle("on", t === "emoji");
+  $("emojipane").hidden = t !== "emoji";
   $("stkpane").hidden = t !== "stk";
   $("gifpane").hidden = t !== "gif";
   $("musicpane").hidden = t !== "music";
-  stopPreview();
+  stopSong();
 }
 $("tabstk").onclick = async () => { setPanelTab("stk"); renderStickerGrid((await call({ cmd: "stickers" })).stickers || []); };
 $("tabgif").onclick = () => openGifTab();
@@ -2522,18 +2551,18 @@ const ITUNES_GENRES = [0, 14, 21, 18, 15, 6, 17, 7, 20, 12, 24, 2]; // 0 = all g
 const ITUNES_STORES = ["us", "gb", "in", "au", "ca", "de", "fr", "br", "jp", "mx"];
 let songAudio = null, songAudioBtn = null;
 
-function stopPreview() {
+function stopSong() {
   if (songAudio) { songAudio.pause(); songAudio = null; }
   if (songAudioBtn) { songAudioBtn.classList.remove("on"); songAudioBtn = null; }
 }
-function togglePreview(s, btn) {
-  if (songAudioBtn === btn) return stopPreview();
-  stopPreview();
+function toggleSong(s, btn) {
+  if (songAudioBtn === btn) return stopSong();
+  stopSong();
   songAudio = new Audio(s.preview); songAudioBtn = btn; btn.classList.add("on");
   songAudio.volume = 0.7;
-  songAudio.onended = stopPreview;
-  songAudio.onerror = () => { stopPreview(); toast("No preview available for that one"); };
-  songAudio.play().catch(() => stopPreview());
+  songAudio.onended = stopSong;
+  songAudio.onerror = () => { stopSong(); toast("No preview available for that one"); };
+  songAudio.play().catch(() => stopSong());
 }
 
 async function itunesSearch(q) {
@@ -2569,7 +2598,7 @@ async function sendPlainText(text) {
 // Names only by default; "Search in Spotify" adds a link that opens Spotify\u2019s search for the song.
 const spotifySearchLink = (s) => "https://open.spotify.com/search/" + encodeURIComponent(s.title + " " + s.artist);
 async function sendSong(s, withSpotify) {
-  stopPreview();
+  stopSong();
   $("stickers").hidden = true;
   await sendPlainText(`\u{1F3B5} ${s.title} \u2014 ${s.artist}` + (withSpotify ? "\n" + spotifySearchLink(s) : ""));
 }
@@ -2589,12 +2618,12 @@ function previewBtn(s) {
   if (!s.preview) return null;
   const b = h("button", { type: "button", class: "sprev", title: "Play a 30 second preview", "aria-label": "Play preview" });
   b.innerHTML = '<svg class="i-play" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M3 1.8v8.4a.5.5 0 0 0 .77.42l6.6-4.2a.5.5 0 0 0 0-.84l-6.6-4.2A.5.5 0 0 0 3 1.8Z"/></svg><svg class="i-stop" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1.4"/></svg>';
-  b.onclick = (e) => { e.stopPropagation(); togglePreview(s, b); };
+  b.onclick = (e) => { e.stopPropagation(); toggleSong(s, b); };
   return b;
 }
 function songRow(s) {
   const send = h("button", { type: "button", class: "ssend ic", title: "Send the song name", "aria-label": "Send", onclick: (e) => { e.stopPropagation(); sendSong(s); } });
-  send.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M21.2 3.2 3.4 10.1a.6.6 0 0 0 0 1.1l6.2 2.5 2.5 6.2a.6.6 0 0 0 1.1 0L20.9 4a.6.6 0 0 0-.4-.8.6.6 0 0 0-.2 0Z"/></svg>';
+  send.append(ico("send", 16));
   const row = h("div", { class: "srowsong", tabindex: "0", role: "button", onclick: () => sendSong(s), onkeydown: (e) => { if (e.key === "Enter") sendSong(s); } },
     songArt(s), h("span", { class: "sinfo" }, h("b", {}, s.title), h("small", {}, s.artist)), spotifyBtn(s), send);
   return row;
@@ -2635,7 +2664,7 @@ function luckyCard(s) {
 }
 async function feelLucky() {
   if (song.busy) return;
-  song.busy = true; stopPreview();
+  song.busy = true; stopSong();
   const seq = ++song.seq, btn = $("lucky");
   btn.classList.add("spin");
   $("songq").value = "";
@@ -2650,7 +2679,7 @@ function openMusicTab() {
   if (!$("songlist").children.length) songHome();
   $("songq").focus();
 }
-if (typeof MutationObserver === "function") new MutationObserver(() => { if ($("stickers").hidden) stopPreview(); }).observe($("stickers"), { attributes: true, attributeFilter: ["hidden"] });
+if (typeof MutationObserver === "function") new MutationObserver(() => { if ($("stickers").hidden) { stopSong(); backToInput(); } }).observe($("stickers"), { attributes: true, attributeFilter: ["hidden"] });
 $("sadd").onclick = async () => {
   const paths = await pickFiles({ filters: [{ name: "WebP stickers", extensions: ["webp"] }] });
   let list;
@@ -2661,7 +2690,7 @@ $("sadd").onclick = async () => {
   if (list) renderStickerGrid(list);
 };
 
-$("search").oninput = () => { if (!sideOpen) setSide(true); searchEverywhere(); renderChats(); };
+$("search").oninput = () => { if (!sideOpen) setSide(true, !smallWindow.matches); searchEverywhere(); renderChats(); };
 $("search").onkeydown = (e) => {
   if (e.key === "Enter" && visible[0]) { openChat(visible[0]); clearSearch(); }
   else if (e.key === "Enter" && gsHits[0]) { openHit(gsHits[0], gsQuery); clearSearch(); }
@@ -2670,7 +2699,8 @@ $("search").onkeydown = (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { $("stickers").hidden = true; $("rcpt").hidden = true; clearReply(); clearPaste(); cancelRecording(); closeModal(); }
-  else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); $("search").focus(); $("search").select(); }
+  else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); findChats(); }
+  else if (e.ctrlKey && e.key === ",") { e.preventDefault(); openSettings(); }
   else if (e.ctrlKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && visible.length) {
     // Ctrl+Up/Down: previous / next chat in the list
     e.preventDefault();
@@ -2881,8 +2911,8 @@ const viewing = () => document.hasFocus() && !document.hidden && !AppLock.locked
 
 function markCurrentRead() {
   if (!current || !viewing()) return;
-  if (current.unread) { current.unread = 0; renderChats(); }
-  call({ cmd: "read", chat: current.jid }); // the core also retries receipts that failed earlier
+  unreadSeen = true;
+  if (markChatRead(current)) renderChats(); // the core also retries receipts that failed earlier
 }
 window.addEventListener("focus", markCurrentRead);
 document.addEventListener("visibilitychange", markCurrentRead);
@@ -2920,7 +2950,7 @@ const readAsBase64 = (file) => new Promise((resolve, reject) => {
 });
 
 async function onPaste(e) {
-  if (!current || isChannel(current.jid) || e.target?.id === "search" || PhotoEditor.isOpen || PhotoViewer.isOpen) return;
+  if (!current || isChannel(current.jid) || e.target?.id === "search" || PhotoEditor.isOpen || PhotoViewer.isOpen || PhotoBatch.isOpen || VideoNote.isOpen) return;
   const cd = e.clipboardData;
   if (!cd) return;
   // Word, Excel and web pages put text plus a rendered picture on the clipboard: keep pasting the text.
@@ -2940,7 +2970,7 @@ async function sendPasted(caption) {
   let data = "";
   if (!p.path) try { data = await readAsBase64(p.blob); } catch (_) { return toast("Couldn't read the image"); }
   toast("Sending image\u2026");
-  const r = await call(p.path ? { cmd: "send_file", to, path: p.path, text: caption, reply_id } : { cmd: "send_image_data", to, data, text: caption, reply_id });
+  const r = await call(p.path ? { cmd: "send_file", to, path: p.path, text: caption, reply_id, value: p.once } : { cmd: "send_image_data", to, data, text: caption, reply_id, value: p.once });
   if (!r.ok) return toast("Send failed: " + r.error);
   if (r.message) onMessage(r.message);
 }
@@ -3000,7 +3030,7 @@ function fxChips(afterPick) {
   return list.map((f) => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "fxchip" + (f.id === voiceFx ? " sel" : ""); b.title = f.name; b.dataset.fx = f.id;
-    b.textContent = f.emoji + " " + f.name;
+    b.textContent = f.name;
     b.onclick = () => { voiceFx = f.id; stopPreview(); renderFx(); if (afterPick) afterPick(); };
     return b;
   });
@@ -3011,12 +3041,9 @@ function renderFx() {
   $("fxpop").replaceChildren(...fxChips(() => { $("fxpop").hidden = true; }));
   const f = window.VoiceFx && VoiceFx.FX.find((x) => x.id === voiceFx);
   const active = !!f && f.id !== "none";
-  if (active) $("fxbtn").textContent = f.emoji;
-  else if (FX_ICON) $("fxbtn").innerHTML = FX_ICON;
   $("fxbtn").title = "Voice effect: " + (f ? f.name : "Original");
   $("fxbtn").classList.toggle("on", active);
 }
-const FX_ICON = $("fxbtn").innerHTML; // the sparkle shown when no effect is chosen
 $("fxbtn").onclick = (e) => { e.stopPropagation(); const p = $("fxpop"); p.hidden = !p.hidden; if (!p.hidden) { $("stickers").hidden = true; renderFx(); } };
 document.addEventListener("click", (e) => { const p = $("fxpop"); if (!p.hidden && !p.contains(e.target)) p.hidden = true; });
 renderFx();
@@ -3031,7 +3058,7 @@ function paintRecording() {
   $("recsend").hidden = !review;
   $("rectext").textContent = rec ? "Recording\u2026 pick an effect, then Enter sends, Esc cancels" : review ? "Ready \u2014 preview, pick an effect, then send" : "";
   $("rectime").textContent = review ? fmtDur(Math.round(review.secs)) : "0:00";
-  $("input").placeholder = rec ? "\u25CF Recording a voice message\u2026" : review ? "Voice message ready" : "Type a message";
+  $("input").placeholder = rec ? "Recording\u2026" : review ? "Voice message ready" : "Message";
   renderFx();
 }
 
@@ -3122,13 +3149,25 @@ function h(tag, props, ...kids) {
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
   return e;
 }
+// A part of the page you can drag the window by: there is no title bar.
+function dragArea(props, ...kids) {
+  const e = h("div", props, ...kids);
+  e.setAttribute("data-tauri-drag-region", "");
+  return e;
+}
 function openModal(...nodes) {
-  const close = h("button", { type: "button", class: "mclose", title: "Close", onclick: closeModal }, "\u2715");
+  const close = h("button", { type: "button", class: "mclose", title: "Close (Esc)", ariaLabel: "Close", onclick: closeModal }, ico("close", 16));
+  showModal("mbox", close, nodes);
+}
+// full: a page instead of a dialog. Going from page to page leaves that as it is, or the opening animation would play again.
+function showModal(cls, close, nodes, full = false) {
+  $("modal").classList.toggle("full", full);
+  $("mbox").className = cls;
   $("mbox").replaceChildren(h("div", { class: "mscroll" }, close, ...nodes));
   $("modal").hidden = false;
 }
-function closeModal() { $("modal").hidden = true; $("modal").classList.remove("full", "leaving"); $("mbox").replaceChildren(); $("mbox").className = "mbox"; }
-$("modal").onmousedown = (e) => { if (e.target === $("modal")) closeModal(); };
+function closeModal() { if (!$("modal").hidden) backToInput(); $("modal").hidden = true; $("modal").classList.remove("full", "leaving"); $("mbox").replaceChildren(); $("mbox").className = "mbox"; }
+$("modal").onmousedown = (e) => { if (e.target === $("modal") && !$("modal").classList.contains("full")) closeModal(); };
 
 // ---- group settings ---------------------------------------------------------
 
@@ -3155,12 +3194,16 @@ const pillBtn = (label, onclick, kind) => h("button", { type: "button", class: "
 const copyText = async (txt, ok) => { try { await navigator.clipboard.writeText(txt); toast(ok); } catch { toast(txt); } };
 
 // Info pages for a group or a person: the same full-window glass layout as Settings, with tabs.
-function openInfoPage(title, tabs, tab, go, page) {
+const openInfoPage = (title, tabs, tab, go, page) => openPage(title, tabs, tab, go, page, "mbox wide settings ios");
+const TAB_ICONS = { appearance: "palette", sound: "sound", chat: "chat", notifications: "bell", privacy: "lock", storage: "storage", app: "gear",
+  overview: "info", members: "people", settings: "gear", invite: "link", media: "photo", files: "file", links: "link" };
+// A page that fills the window: a list of its parts at the left, like System Settings on the Mac.
+function openPage(title, tabs, tab, go, page, cls) {
   const bar = h("div", { class: "stabs", role: "tablist" }, tabs.map(([id, name]) =>
-    h("button", { type: "button", class: "stab" + (id === tab ? " on" : ""), role: "tab", onclick: () => go(id) }, name)));
-  openModal(h("h2", {}, title), bar, h("div", { class: "spage" }, page));
-  $("mbox").className = "mbox wide settings ios";
-  $("modal").classList.add("full");
+    h("button", { type: "button", class: "stab" + (id === tab ? " on" : ""), role: "tab", title: name, onclick: () => go(id) }, TAB_ICONS[id] ? ico(TAB_ICONS[id]) : null, h("span", {}, name))));
+  const back = h("button", { type: "button", class: "mclose", title: "Back (Esc)", ariaLabel: "Back", onclick: closeModal }, ico("back"));
+  showModal(cls + (tabs.length ? "" : " single"), back, [h("h2", {}, title), bar, h("div", { class: "spage" }, page)], true);
+  for (const e of $("mbox").querySelectorAll(".mscroll,h2")) e.setAttribute("data-tauri-drag-region", ""); // there is no title bar to drag
 }
 const infoSec = (t) => h("div", { class: "ssec" }, t);
 const infoHero = (av, name, sub, actions) => h("div", { class: "ihero" }, av,
@@ -3178,6 +3221,7 @@ function chatActionsCard(c) {
       pillBtn(c.archived ? "Unarchive" : "Archive", async () => { await setArchived(c, !c.archived); closeModal(); }, "ghost")),
     actRow("Media, files and links", "Everything from this chat that is stored on this computer.", pillBtn("Open", () => openGallery(c), "ghost")),
     actRow("Starred messages", "The ones you starred in this chat, here or on your phone.", pillBtn("Open", () => openStarred(c), "ghost")),
+    actRow("Export chat", "Save the messages to a text file or a web page.", pillBtn("Export\u2026", () => askExport(c), "ghost")),
     freakRow(),
     h("button", { type: "button", class: "irow-danger", onclick: () => askDeleteChat(c) }, "Delete chat from this app"));
 }
@@ -3360,7 +3404,7 @@ function openForward(what, after) {
     }
     list.replaceChildren(...found.slice(0, 60).map(([jid, name]) => {
       const av = h("span", { class: "av" }); paintAvatar(av, { jid, name });
-      const row = h("button", { type: "button", class: "mitem", onclick: () => toggle(jid, name) }, av, h("span", { class: "nm" }, name), h("span", { class: "fwchk" }, "\u2713"));
+      const row = h("button", { type: "button", class: "mitem", onclick: () => toggle(jid, name) }, av, h("span", { class: "nm" }, name), h("span", { class: "fwchk" }, ico("check", 14)));
       row.dataset.jid = jid; row.setAttribute("role", "checkbox");
       return row;
     }));
@@ -3466,7 +3510,7 @@ function startRow() {
 let settingsTab = "appearance";
 const SETTINGS_TABS = [
   ["appearance", "Appearance"], ["sound", "Sound"], ["chat", "Chat"],
-  ["notifications", "Notifications"], ["privacy", "Privacy"], ["app", "App"],
+  ["notifications", "Notifications"], ["privacy", "Privacy"], ["storage", "Storage"], ["app", "App"],
 ];
 
 function testNotification() {
@@ -3563,7 +3607,7 @@ function settingsPage(tab) {
       blur.oninput = () => { WaTheme.setFx("blur", +blur.value); blurVal.textContent = blur.value + " px"; };
       const ref = switchRow("Refraction", "Bends what is behind the glass at its edges. Experimental, uses more GPU.", fx.refract, (v) => WaTheme.setFx("refract", v));
       const aur = switchRow("Animated background", "Slowly drifting colour glow behind the glass. Pauses when the window is unfocused.", fx.aurora, (v) => WaTheme.setFx("aurora", v));
-      const glass = switchRow("Liquid glass", "Frosted translucent surfaces with a bright rim. Off by default to save GPU.", fx.glass, (v) => { WaTheme.setFx("glass", v); openSettings(); });
+      const glass = switchRow("Liquid glass", "Floating controls let the chat shine through. Turn it off to save GPU.", fx.glass, (v) => { WaTheme.setFx("glass", v); openSettings(); });
       const fpsSel = dropdown([[12, "Battery saver (12 fps)"], [24, "Smooth (24 fps)"], [60, "Full (60 fps)"]], fx.fps, (v) => WaTheme.setFx("fps", +v));
       const fpsRow = h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Background frame rate"), h("small", {}, "Lower = much less GPU. The drift is slow, so 12 looks the same")), fpsSel);
       const glassOpts = h("div", { class: fx.glass ? "gopts" : "gopts off" }, ref, aur, fpsRow, h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Blur strength"), h("small", {}, "Higher looks frostier and costs more")), blurVal), blur);
@@ -3574,7 +3618,7 @@ function settingsPage(tab) {
         switchRow("Reduce animations", "Turns off pop-ins, springs and the send effects. Easier on the GPU and on the eyes.", prefs.reduceMotion, (v) => setPref("reduceMotion", v))];
     }
     case "sound": {
-      const play = (kind) => h("button", { type: "button", class: "ghost sbtn", onclick: () => Sfx.play(kind, prefs.sfxStyle, prefs.sfxVol) }, kind === "send" ? "\u25B6 Send" : "\u25B6 Receive");
+      const play = (kind) => h("button", { type: "button", class: "ghost sbtn", onclick: () => Sfx.play(kind, prefs.sfxStyle, prefs.sfxVol) }, ico("play", 13), kind === "send" ? "Send" : "Receive");
       const dndNote = prefs.dnd ? h("div", { class: "dndnote" },
         h("span", {}, "Do not disturb is on, so incoming messages are silent."),
         h("button", { type: "button", class: "ghost", onclick: () => { setPref("dnd", false); openSettings(); } }, "Turn it off")) : null;
@@ -3590,12 +3634,13 @@ function settingsPage(tab) {
     case "chat":
       return [sec("Writing"),
         switchRow("Press Enter to send", "Off: Enter adds a new line and Ctrl+Enter sends.", prefs.enterSends, (v) => setPref("enterSends", v)),
+        switchRow("Suggest emoji", "Type : and part of a name, such as :smi, to pick one from a list.", prefs.emojiSuggest, (v) => setPref("emojiSuggest", v)),
         sec("Display"),
         selectRow("Clock", "How times look in the chat list", [["auto", "Match Windows"], ["12", "12-hour"], ["24", "24-hour"]], prefs.clock, (v) => { setPref("clock", v); renderChats(); }),
         switchRow("Show when others are typing", "The little typing chip in the text box and \u201Ctyping\u2026\u201D in the chat list.", prefs.showTyping, (v) => { setPref("showTyping", v); renderChats(); updateTypingBar(); })];
     case "notifications":
       return [sec("Desktop notifications"),
-        switchRow("Show notifications", "A popup for new messages while the app is hidden or in the background. Do not disturb is in the profile menu (your picture, top right).", prefs.notifs, (v) => setPref("notifs", v)),
+        switchRow("Show notifications", "A popup for new messages while the app is hidden or in the background. Do not disturb is in the profile menu (your picture above the chat list).", prefs.notifs, (v) => setPref("notifs", v)),
         switchRow("Show message text", "Off: the popup only says \u201CNew message\u201D, with the chat name.", prefs.notifText, (v) => setPref("notifText", v)),
         switchRow("Incoming call alerts", "A banner, a ringing sound and a popup when someone calls you. Calls are answered on your phone; here you can only decline them.", prefs.callAlerts, (v) => setPref("callAlerts", v)),
         sec("Popup style"),
@@ -3611,8 +3656,9 @@ function settingsPage(tab) {
         switchRow("Blur message previews", "Hides the last-message line in the chat list until you hover it. Handy when someone is looking over your shoulder.", prefs.blurPreviews, (v) => setPref("blurPreviews", v)),
         switchRow("Link previews", "When you type a link, WaChat opens the page from this computer to show its title and picture, and sends those along.", prefs.linkPreviews, (v) => { setPref("linkPreviews", v); noteLink(); }),
         ...AppLock.settings()];
+    case "storage": return storagePage();
     case "app": {
-      const keys = [["Ctrl K", "Search chats and messages"], ["Ctrl B", "Show or hide the chat list"], ["Alt \u2190 / \u2192", "Back and forward"], ["Enter", prefs.enterSends ? "Send" : "New line (Ctrl+Enter sends)"], ["Shift Enter", "New line"], ["Ctrl F", "Search in the open chat"], ["Ctrl L", "Lock WaChat, if the app lock is on"], ["Esc", "Close panels and dialogs"]];
+      const keys = [["Ctrl K", "Search chats and messages"], ["Ctrl B", "Show or hide the chat list"], ["Alt \u2190 / \u2192", "Back and forward"], ["Enter", prefs.enterSends ? "Send" : "New line (Ctrl+Enter sends)"], ["Shift Enter", "New line"], ["Ctrl B / I", "Bold or italic, with text selected in the message field"], ["Ctrl Shift X", "Strike through the selected text"], ["Ctrl F", "Search in the open chat"], ["Ctrl Shift S", "Send a screenshot"], ["Ctrl L", "Lock WaChat, if the app lock is on"], ["Ctrl ,", "Settings"], ["Esc", "Close panels and dialogs"]];
       return [sec("Updates"),
         switchRow("Check for updates", "Looks at this project's GitHub releases when the app starts and every few hours. Only the version number is compared.", prefs.updateCheck, (v) => setPref("updateCheck", v)),
         updateRow(),
@@ -3621,19 +3667,30 @@ function settingsPage(tab) {
         h("div", { class: "keys" }, keys.map(([k, d]) => h("div", { class: "krow" }, h("kbd", {}, k), h("span", {}, d)))),
         sec("Reset"),
         h("div", { class: "srow" }, h("span", { class: "stx" }, h("b", {}, "Reset these settings"), h("small", {}, "Sounds, chat, notification and privacy options go back to their defaults. Themes and backgrounds stay.")),
-          h("button", { type: "button", class: "ghost", onclick: () => { for (const k of Object.keys(PREF_DEFAULTS)) if (k !== "freakChats" && k !== "dnd") setPref(k, PREF_DEFAULTS[k]); renderChats(); openSettings(); toast("Settings reset"); } }, "Reset"))];
+          h("button", { type: "button", class: "ghost", onclick: () => { for (const k of Object.keys(PREF_DEFAULTS)) if (!["freakChats", "dnd", "chatLists"].includes(k)) setPref(k, PREF_DEFAULTS[k]); renderChats(); openSettings(); toast("Settings reset"); } }, "Reset"))];
     }
   }
   return [];
 }
 
+// Puts the rows below each heading into a card of their own.
+function cardsOf(nodes) {
+  const out = [];
+  let card = null;
+  for (const n of nodes) {
+    if (!n) continue;
+    if (n.classList.contains("ssec") || n.classList.contains("dndnote") || n.classList.contains("asis")) { card = null; out.push(n); continue; }
+    if (!card) out.push((card = h("div", { class: "icard" })));
+    card.append(n);
+  }
+  return out;
+}
 function openSettings(tab) {
+  const was = $("mbox").classList.contains("prefs") && settingsTab; // drawn again after a change: stay where you are
+  const at = was ? $("mbox").querySelector(".spage").scrollTop : 0;
   if (typeof tab === "string") settingsTab = tab;
-  const bar = h("div", { class: "stabs", role: "tablist" }, SETTINGS_TABS.map(([id, name]) =>
-    h("button", { type: "button", class: "stab" + (id === settingsTab ? " on" : ""), role: "tab", onclick: () => openSettings(id) }, name)));
-  openModal(h("h2", {}, "Settings"), bar, h("div", { class: "spage" }, settingsPage(settingsTab)));
-  $("mbox").className = "mbox wide settings";
-  $("modal").classList.add("full"); // settings fill the window under the title bar
+  openPage("Settings", SETTINGS_TABS, settingsTab, openSettings, cardsOf(settingsPage(settingsTab)), "mbox wide settings prefs");
+  if (was === settingsTab) $("mbox").querySelector(".spage").scrollTop = at;
 }
 $("setbtn").onclick = openSettings;
 
@@ -3750,7 +3807,7 @@ function openMePanel() {
   const old = document.getElementById("mepop");
   if (old) { old.remove(); return; }
   const phone = [...selfUsers][0] || "";
-  const av = h("button", { type: "button", class: "mpav", title: "Change profile picture" }, h("span", { class: "av" }), h("span", { class: "mpcam" }, "\uD83D\uDCF7"));
+  const av = h("button", { type: "button", class: "mpav", title: "Change profile picture" }, h("span", { class: "av" }), h("span", { class: "mpcam" }, ico("photo", 20)));
   const avEl = av.firstChild;
   paintAvatar(avEl, { jid: "me", name: selfNameStr || "You" });
   const src = $("tb-me").querySelector("img");
@@ -3790,7 +3847,7 @@ const tbmenu = $("tbmenu");
 if (document.body && tbmenu.parentNode !== document.body) document.body.appendChild(tbmenu);
 $("tb-menu").onclick = (e) => { e.stopPropagation(); tbmenu.hidden = !tbmenu.hidden; };
 tbmenu.onclick = (e) => {
-  const a = e.target.dataset?.a;
+  const a = e.target.closest("[data-a]")?.dataset.a;
   if (!a) return;
   tbmenu.hidden = true;
   if (a === "home") goHome(); else if (a === "new") openNewChat(); else if (a === "stories") setTab(true); else if (a === "starred") openStarred(); else if (a === "scheduled") openScheduledList(); else if (a === "settings") openSettings();
@@ -3818,16 +3875,26 @@ async function paintMe() {
 setInterval(paintMe, 4000); // cheap: returns at once after the first success
 // ---- collapsible chat list ----
 let sideOpen = true;
-function setSide(open) {
+function setSide(open, remember = true) {
   sideOpen = open;
   document.documentElement.setAttribute?.("data-side", open ? "on" : "off");
   $("tb-side").title = open ? "Collapse chat list (Ctrl+B)" : "Expand chat list (Ctrl+B)";
   $("tb-side").classList.toggle("active", !open);
-  try { localStorage.setItem("wachat-side", open ? "on" : "off"); } catch (_) { /* not persisted */ }
+  if (remember) try { localStorage.setItem("wachat-side", open ? "on" : "off"); } catch (_) { /* not persisted */ }
 }
-$("tb-side").onclick = () => setSide(!sideOpen);
 document.addEventListener("keydown", (e) => { if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); $("tb-side").click(); } });
-setSide((localStorage.getItem?.("wachat-side") || "on") !== "off");
+const sideWanted = () => (localStorage.getItem?.("wachat-side") || "on") !== "off";
+// A small window leaves no room for the list, so it folds up by itself. You can still open it there.
+const smallWindow = window.matchMedia("(max-width:720px)");
+smallWindow.addEventListener("change", () => setSide(!smallWindow.matches && sideWanted(), false));
+setSide(!smallWindow.matches && sideWanted(), false);
+$("tb-side").onclick = () => setSide(!sideOpen, !smallWindow.matches);
+function findChats() {
+  if (!sideOpen) setSide(true, !smallWindow.matches);
+  $("search").focus(); $("search").select();
+}
+$("sb-find").onclick = findChats;
+$("hcap").onclick = () => $("ginfo").click();
 paintFreak();
 
 // ---- mute, pin, archive and delete chats ----
@@ -3851,7 +3918,7 @@ function updateChatHead(arch, unread) {
 }
 function readAll() {
   let any = false;
-  for (const c of chats.values()) if (c.unread && isChannel(c.jid) === chanView) { c.unread = 0; any = true; call({ cmd: "read", chat: c.jid }); }
+  for (const c of chats.values()) if ((c.unread || c.marked) && isChannel(c.jid) === chanView) { any = true; markChatRead(c); }
   if (any) { renderChats(); toast(`All ${chanView ? "channels" : "chats"} marked as read`); }
 }
 $("readall").onclick = readAll;
@@ -3929,12 +3996,14 @@ function closeChatMenu() {
   if (!chatMenuEl) return;
   chatMenuEl.remove(); chatMenuEl = null;
   chatMenuOffs.forEach((f) => f()); chatMenuOffs = [];
+  backToInput();
 }
 function chatMenu(e, c) {
   closeChatMenu();
   const items = [["Media and files", () => openGallery(c)]];
   if (avatarURL.get(c.jid) !== "") items.push(["View profile picture", () => viewPicture(c)]); // "" = known to have none
-  if (c.unread) items.push(["Mark as read", () => { c.unread = 0; call({ cmd: "read", chat: c.jid }); renderChats(); }]);
+  if (c.unread || c.marked) items.push(["Mark as read", () => { markChatRead(c); renderChats(); }]);
+  else if (!isChannel(c.jid)) items.push(["Mark as unread", () => markUnread(c)]);
   if (isChannel(c.jid)) {
     const muted = !!channelOf(c.jid)?.muted;
     items.push([muted ? "Unmute" : "Mute", () => setChannelMuted(c.jid, !muted)]);
@@ -3943,6 +4012,7 @@ function chatMenu(e, c) {
     if (!c.archived) items.push([c.pinned ? "Unpin" : "Pin to top", () => setPinned(c, !c.pinned)]);
     items.push(isMuted(c) ? ["Unmute", () => setMuted(c, 0)] : ["Mute\u2026", () => askMute(c)]);
     items.push([c.archived ? "Unarchive" : "Archive", () => setArchived(c, !c.archived)]);
+    items.push(["Lists\u2026", () => askLists(c, e.clientX, e.clientY)], ["Export\u2026", () => askExport(c)]);
     items.push(["Delete chat", () => askDeleteChat(c), "danger"]);
   }
   showMenu(items, e.clientX, e.clientY);
@@ -4000,8 +4070,8 @@ async function onCall(m) {
       endRinging(m.id);
       const x = await call({ cmd: "reject_call", to: m.from, msg_id: m.id });
       if (!x.ok) toast("Could not decline: " + x.error);
-    } }, "Decline"),
-    h("button", { type: "button", class: "cbx", title: "Dismiss", "aria-label": "Dismiss", onclick: () => endRinging(m.id) }, "\u2715"));
+    } }, ico("hangup", 17), "Decline"),
+    h("button", { type: "button", class: "cbx", title: "Dismiss", ariaLabel: "Dismiss", onclick: () => endRinging(m.id) }, ico("close", 16)));
   document.body.appendChild(bar);
   const entry = { el: bar, name, video: !!m.video, declined: false };
   if (!prefs.dnd && prefs.sfx) { Sfx.ring(prefs.sfxVol); entry.ring = setInterval(() => Sfx.ring(prefs.sfxVol), 2600); }
@@ -4057,7 +4127,7 @@ function channelRxEl(m) {
 
 // Redraw the reaction chips and poll of one message in place.
 function repaintSocial(m) {
-  const el = $("msgs").children[curMsgs.indexOf(m)];
+  const el = msgEls[curMsgs.indexOf(m)];
   if (!el) return;
   const box = $("msgs"), near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const old = el.querySelector(":scope > .rx"), now = rxEl(m);
@@ -4096,14 +4166,14 @@ function onReaction(ev) {
 }
 
 let rxPick = null;
-function closeReactPicker() { rxPick?.remove(); rxPick = null; }
+function closeReactPicker() { if (!rxPick) return; rxPick.remove(); rxPick = null; backToInput(); }
 function openReactPicker(m, el) {
   closeReactPicker();
   const mine = m.reactions?.me || "";
   const pick = h("div", { class: "rxpick" }, QUICK_REACTIONS.map((e) => h("button", {
     type: "button", class: "rxp" + (e === mine ? " on" : ""), title: e === mine ? "Remove your reaction" : "React",
     onclick: (ev) => { ev.stopPropagation(); closeReactPicker(); reactTo(m, e === mine ? "" : e); },
-  }, e)));
+  }, e)), h("button", { type: "button", class: "rxp", title: "More emoji", ariaLabel: "More emoji", onclick: (ev) => { ev.stopPropagation(); moreReactions(m, el); } }, ico("plus", 18)));
   document.body.appendChild(pick);
   const r = el.getBoundingClientRect?.() || { left: 0, right: 0, top: 60 };
   const w = pick.offsetWidth || 260, vw = typeof innerWidth === "number" ? innerWidth : 1000;
@@ -4112,7 +4182,7 @@ function openReactPicker(m, el) {
   rxPick = pick;
 }
 document.addEventListener("pointerdown", (e) => { if (rxPick && !(e.target.closest && e.target.closest(".rxpick"))) closeReactPicker(); }, true);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeReactPicker(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && rxPick) { e.stopPropagation(); closeReactPicker(); } }, true);
 $("msgs").addEventListener("scroll", closeReactPicker, { passive: true });
 
 // ---- polls -------------------------------------------------------------------------------------------
@@ -4128,7 +4198,7 @@ function pollEl(m) {
     wrap.append(h("button", {
       type: "button", class: "popt" + (on ? " on" : ""), title: who.join(", ") || "No votes yet",
       onclick: (e) => { e.stopPropagation(); votePoll(m, i); },
-    }, h("span", { class: "pchk" }, on ? "\u2713" : ""), h("span", { class: "pname" }, name), h("span", { class: "pcnt" }, String(who.length)), h("i", { class: "pbar" }, bar)));
+    }, h("span", { class: "pchk" }, on ? ico("check", 13) : ""), h("span", { class: "pname" }, name), h("span", { class: "pcnt" }, String(who.length)), h("i", { class: "pbar" }, bar)));
   });
   wrap.append(h("div", { class: "pfoot" }, voters === 1 ? "1 vote" : `${voters} votes`));
   return wrap;
@@ -4189,12 +4259,16 @@ function openPollModal() {
 
 // The paperclip offers files and polls.
 let attMenu = null;
-function closeAttachMenu() { attMenu?.remove(); attMenu = null; }
+function closeAttachMenu() { if (!attMenu) return; attMenu.remove(); attMenu = null; backToInput(); }
 function toggleAttachMenu() {
   if (attMenu) return closeAttachMenu();
   const item = (icon, text, fn) => h("button", { type: "button", onclick: () => { closeAttachMenu(); fn(); } }, ico(icon), text);
   attMenu = h("div", { class: "attmenu" },
     item("photo", "Photo or file", async () => attachFiles(await pickFiles({}))),
+    item("screenshot", "Screenshot", () => takeScreenshot()),
+    item("video", "Video note", () => VideoNote.open()),
+    item("place", "Location", openPlace),
+    item("person", "Contact", openSendContact),
     item("poll", "Poll", openPollModal),
     item("clock", "Schedule message", openSchedule));
   document.body.appendChild(attMenu);
@@ -4246,10 +4320,10 @@ async function showMessage(c, id, wanted = () => true, found = null) {
   for (let guard = 0; !curMsgs.some((x) => x.id === id) && !cacheDone.has(c.jid) && guard < 300 && current === c; guard++) await loadOlderCached(500);
   if (current !== c || !wanted()) return;
   const i = curMsgs.findIndex((x) => x.id === id);
-  let el = $("msgs").children[i];
+  let el = msgEls[i];
   if (!el) return toast("That message is no longer in this chat");
   found?.(el);
-  if (el.classList.contains("albm")) el = [...$("msgs").children].slice(i).find((x) => x.classList.contains("album")) || el; // a photo in the grid of a later one
+  if (el.classList.contains("albm")) el = [...msgEls].slice(i).find((x) => x.classList.contains("album")) || el; // a photo in the grid of a later one
   const box = $("msgs"), er = el.getBoundingClientRect?.(), br = box.getBoundingClientRect?.();
   if (er && br) {
     const by = er.top - br.top - (br.height - er.height) / 2;
@@ -4284,6 +4358,7 @@ function closeChatSearch() {
   $("csbar").hidden = true;
   $("csq").value = ""; csQuery = ""; csHits = []; csPos = -1; csSeq++; clearTimeout(csTimer);
   csCount(); clearMarks();
+  backToInput();
 }
 $("csbtn").onclick = () => ($("csbar").hidden ? openChatSearch() : closeChatSearch());
 $("csx").onclick = closeChatSearch;

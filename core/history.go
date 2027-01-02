@@ -113,6 +113,9 @@ func handleHistory(v *events.HistorySync) {
 			if _, ok := takeMotion(context.Background(), ev, target); ok {
 				continue
 			}
+			if handlePin(ev, target) {
+				continue
+			}
 			m, ok := rowFromEvent(ev)
 			if !ok {
 				continue

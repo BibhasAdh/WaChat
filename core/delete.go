@@ -19,6 +19,7 @@ func deleteLocal(chat, id string) {
 		`DELETE FROM transcripts WHERE chat=? AND id=?`,
 		`DELETE FROM motion WHERE chat=? AND id=?`,
 		`DELETE FROM star_sync WHERE chat=? AND id=?`,
+		`DELETE FROM pins WHERE chat=? AND id=?`,
 	} {
 		_, _ = db.Exec(q, chat, id)
 	}

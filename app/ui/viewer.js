@@ -13,7 +13,7 @@ const PhotoViewer = (() => {
 
   const icon = (d) => {
     const s = h("span", { class: "lbi" });
-    s.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+    s.innerHTML = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
     return s;
   };
   const LIVE = '<circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="12" r="5.8"/><circle cx="12" cy="12" r="9.3" stroke-dasharray="1 2.9"/>';
@@ -40,10 +40,10 @@ const PhotoViewer = (() => {
     const newer = btn("Next (\u2192)", icon('<path d="M9.5 5l7 7-7 7"/>'), () => go(at + 1), "lbnav r");
     const cap = h("div", { class: "lbcap" }), strip = h("div", { class: "lbstrip" }), note = h("div", { class: "toast lbnote", hidden: true });
     const answer = h("input", { type: "text", placeholder: "Reply\u2026", maxLength: 4000 });
-    const replyRow = h("form", { class: "lbreply", hidden: true }, answer, h("button", { class: "lbb" }, "Send"));
+    const replyRow = h("form", { class: "lbreply", hidden: true }, answer, h("button", { class: "lbb", title: "Send", ariaLabel: "Send" }, ico("send", 16)));
     const root = h("div", { class: "lb", tabIndex: -1 },
-      h("div", { class: "lbbar" }, h("div", { class: "lbwho" }, title, sub), h("div", { class: "lbmid" }, live, zoom),
-        h("div", { class: "lbright" }, acts, btn("Close (Esc)", icon('<path d="M6 6l12 12M18 6L6 18"/>'), () => close()))),
+      dragArea({ class: "lbbar" }, h("div", { class: "lbwho" }, title, sub), h("div", { class: "lbmid" }, live, zoom),
+        h("div", { class: "lbright" }, acts, h("div", { class: "lbend" }, btn("Close (Esc)", ico("close", 20), () => close())))),
       h("div", { class: "lbview" }, stage, older, newer, note), replyRow, cap, strip);
 
     // ---- zoom and position. scale 1 fits the window; x and y move the middle of the photo away from the middle of the stage.

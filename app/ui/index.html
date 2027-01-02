@@ -7,58 +7,61 @@
 <script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="design.css">
+<link rel="stylesheet" href="ui-settings.css">
+<link rel="stylesheet" href="ui-home.css">
+<link rel="stylesheet" href="ui-media.css">
+<link rel="stylesheet" href="ui-panels.css">
+<link rel="stylesheet" href="ui-chat.css">
 </head>
 <body>
-<div id="titlebar" data-tauri-drag-region>
-  <div class="tb-left" data-tauri-drag-region>
-    <button type="button" id="tb-side" class="tb-ic" title="Hide chat list (Ctrl+B)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M9.5 4.5v15"/></svg></button>
-    <button type="button" id="tb-menu" class="tb-ic" title="Menu"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/></svg></button>
-    <button type="button" id="tb-back" class="tb-ic flat" title="Back" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
-    <button type="button" id="tb-fwd" class="tb-ic flat" title="Forward" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
-    <button type="button" id="newbtn" class="tb-ic round" title="New chat"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-  </div>
-  <div class="tb-mid" data-tauri-drag-region>
-    <button type="button" id="homebtn" class="tb-ic round" title="Home"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11 12 3.8l8.5 7.2"/><path d="M5.5 9.8V20h4.5v-5.5h4V20h4.5V9.8"/></svg></button>
-    <label class="tb-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input id="search" placeholder="Search chats and messages" autocomplete="off" title="Ctrl+K"></label>
-  </div>
-  <div class="tb-right" data-tauri-drag-region>
-    <button type="button" id="tb-update" class="tb-ic flat" title="Update available" aria-label="Update available" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.8 12 15.3l4.5-4.5M5 19.5h14"/></svg><span class="tbadge"></span></button><button type="button" id="tb-stories" class="tb-ic flat" title="Stories"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3.2 2.2"/><circle cx="12" cy="12" r="4.2"/></svg><span id="tb-sbadge" class="tbadge" hidden></span></button>
-    <button type="button" id="setbtn" class="tb-ic flat" title="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
-    <button type="button" id="tb-me" class="tb-me" title="You"><span class="av"></span></button>
-    <div class="tb-btns">
-      <button type="button" id="tb-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 6h8"/></svg></button>
-      <button type="button" id="tb-max" title="Maximize" aria-label="Maximize"><svg id="tb-maxi" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="2" y="2" width="8" height="8" rx="1.6"/></svg></button>
-      <button type="button" id="tb-close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
-    </div>
-  </div>
-  <div id="tbmenu" class="tbmenu" hidden>
-    <button type="button" data-a="home">Home</button><button type="button" data-a="new">New chat</button><button type="button" data-a="stories">Stories</button><button type="button" data-a="starred">Starred messages</button><button type="button" data-a="scheduled">Scheduled messages</button><button type="button" data-a="settings">Settings</button>
-  </div>
+<div id="winbar">
+  <button type="button" id="tb-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 6h8"/></svg></button>
+  <button type="button" id="tb-max" title="Maximize" aria-label="Maximize"><svg id="tb-maxi" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="2" y="2" width="8" height="8" rx="1.6"/></svg></button>
+  <button type="button" id="tb-close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+</div>
+<div id="tbmenu" class="tbmenu" hidden>
+  <button type="button" data-a="home"><i data-i="home"></i>Home</button><button type="button" data-a="new"><i data-i="compose"></i>New chat</button><button type="button" data-a="stories"><i data-i="story"></i>Stories</button><button type="button" data-a="starred"><i data-i="star"></i>Starred messages</button><button type="button" data-a="scheduled"><i data-i="clock"></i>Scheduled messages</button><button type="button" data-a="settings"><i data-i="gear"></i>Settings</button>
 </div>
 <div id="stories" class="spanel" hidden>
-  <div class="shd"><div><b>Stories</b><small>From your contacts, last 24 hours</small></div><button type="button" id="snew" title="Post a story">New</button><button type="button" id="sclose" title="Close" aria-label="Close"></button></div>
+  <div class="shd"><div><b>Stories</b><small>From your contacts, last 24 hours</small></div><button type="button" id="snew" title="Post a story"><i data-i="plus"></i>New</button><button type="button" id="sclose" class="icon" title="Close" aria-label="Close" data-i="close"></button></div>
   <div id="slist"></div>
 </div>
-<div id="pair" class="pair">
+<div id="pair" class="pair" data-tauri-drag-region>
   <h1>Link WaChat</h1>
-  <p>WhatsApp &rsaquo; Settings &rsaquo; Linked devices &rsaquo; Link a device</p>
+  <p>On your phone, open WhatsApp &rsaquo; Settings &rsaquo; Linked devices &rsaquo; Link a device</p>
   <img id="qr" alt="QR code" width="264" height="264">
   <p id="status">Starting…</p>
 </div>
 <div id="app" class="app" hidden>
   <aside>
+    <div class="sbbar" data-tauri-drag-region>
+      <button type="button" id="tb-side" class="icon" title="Hide chat list (Ctrl+B)" aria-label="Hide chat list (Ctrl+B)"><i data-i="sidebar"></i></button>
+      <button type="button" id="homebtn" class="icon" title="Home" aria-label="Home"><i data-i="home"></i></button>
+      <button type="button" id="tb-stories" class="icon" title="Stories" aria-label="Stories"><i data-i="story"></i><span id="tb-sbadge" class="tbadge" hidden></span></button>
+      <button type="button" id="setbtn" class="icon" title="Settings (Ctrl+,)" aria-label="Settings (Ctrl+,)"><i data-i="gear"></i></button>
+      <button type="button" id="tb-update" class="icon" title="Update available" aria-label="Update available" hidden><i data-i="save"></i><span class="tbadge"></span></button>
+      <span class="sbgap" data-tauri-drag-region></span>
+      <button type="button" id="tb-me" class="tb-me" title="You"><span class="av"></span></button>
+      <button type="button" id="tb-menu" class="icon" title="Menu" aria-label="Menu"><i data-i="more"></i></button>
+      <button type="button" id="sb-find" class="icon" title="Search (Ctrl+K)" aria-label="Search (Ctrl+K)"><i data-i="search"></i></button>
+      <button type="button" id="newbtn" class="icon" title="New chat" aria-label="New chat"><i data-i="compose"></i></button>
+    </div>
+    <label class="sbsearch"><i data-i="search"></i><input id="search" placeholder="Search" autocomplete="off" title="Search chats and messages (Ctrl+K)"></label>
     <div id="ctabs" class="ctabs" role="tablist">
-      <button type="button" id="tab-chats" class="ctab on" role="tab" title="Chats"><svg class="cic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Chats</span></button>
-      <button type="button" id="tab-comm" class="ctab" role="tab" title="Communities"><svg class="cic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3.2 3.2 0 0 1 0 5.9M17.5 14c2.1.6 3.5 2.4 3.5 5"/></svg><span>Communities</span><b id="commbadge" class="badge" hidden></b></button>
-      <button type="button" id="tab-chan" class="ctab" role="tab" title="Channels"><svg class="cic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4h3l8 4.5v-13L7 10zM18.5 9a4.2 4.2 0 0 1 0 6"/></svg><span>Channels</span><b id="chanbadge" class="badge" hidden></b></button>
+      <button type="button" id="tab-chats" class="ctab on" role="tab" title="Chats"><i class="cic" data-i="chat"></i><span>Chats</span></button>
+      <button type="button" id="tab-comm" class="ctab" role="tab" title="Communities"><i class="cic" data-i="people"></i><span>Communities</span><b id="commbadge" class="badge" hidden></b></button>
+      <button type="button" id="tab-chan" class="ctab" role="tab" title="Channels"><i class="cic" data-i="channel"></i><span>Channels</span><b id="chanbadge" class="badge" hidden></b></button>
     </div>
     <div id="chathead" class="chathead">
-      <button type="button" id="readall" class="cpill" title="Mark every chat as read"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13l4 4 8-9M12 15l2 2 8-10"/></svg><span>Read all</span></button>
-      <button type="button" id="archbtn" class="cpill" title="Archived chats"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.6"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg><span id="archlbl">Archived</span><b id="archbadge" class="badge" hidden></b></button>
+      <button type="button" id="readall" class="cpill" title="Mark every chat as read"><i data-i="readall"></i><span>Read all</span></button>
+      <button type="button" id="archbtn" class="cpill" title="Archived chats"><i data-i="archive"></i><span id="archlbl">Archived</span><b id="archbadge" class="badge" hidden></b></button>
     </div>
+    <div id="filters" class="filters" hidden></div>
     <div id="chats"></div>
   </aside>
   <main id="main" class="nochat">
+    <div id="dragstrip" data-tauri-drag-region></div>
+    <div id="navpair"><button type="button" id="tb-back" class="icon" title="Back (Alt+Left)" aria-label="Back (Alt+Left)" disabled><i data-i="back"></i></button><button type="button" id="tb-fwd" class="icon" title="Forward (Alt+Right)" aria-label="Forward (Alt+Right)" disabled><i data-i="fwd"></i></button></div>
     <div id="welcome" class="welcome">
       <div class="hhead"><div class="wmark">&#128172;</div><div><h1 id="whello">Welcome back</h1><p id="hdate"></p></div><span id="hconn" class="pill off">Connecting&hellip;</span></div>
       <div class="hstats">
@@ -72,7 +75,7 @@
         <section class="hpanel"><h3>Tips</h3><ul class="htips">
           <li><kbd>Ctrl</kbd><kbd>K</kbd> search all chats and messages</li>
           <li><b>Right-click</b> a message to reply, react, forward, edit, save or delete</li>
-          <li><kbd>Ctrl</kbd><kbd>F</kbd> search inside a chat; the paperclip also makes <b>polls</b></li>
+          <li><kbd>Ctrl</kbd><kbd>F</kbd> search inside a chat; the <b>plus</b> also makes polls and scheduled messages</li>
           <li><b>Right-click</b> a chat to pin, mute or archive it, also on your phone</li>
           <li>Tap the <b>sparkle</b> by the mic to pick a voice effect first</li>
           <li><b>Paste</b> or drag a picture into a chat to send it</li>
@@ -81,7 +84,10 @@
         </ul></section>
       </div>
     </div>
-    <header class="hdr"><span id="hav" class="av" hidden></span><div class="ht"><div id="title">Select a chat</div></div><button type="button" id="csbtn" class="icon" title="Search in chat (Ctrl+F)" aria-label="Search in chat"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></button><button type="button" id="nukebtn" class="icon" title="Nuke them" aria-label="Nuke them" data-i="nuke"></button><button type="button" id="ginfo" class="icon" title="Group settings" hidden data-i="gear"></button></header>
+    <header class="hdr" data-tauri-drag-region>
+      <button type="button" id="hcap" title="Details"><span id="hav" class="av" hidden></span><span id="title">Select a chat</span></button>
+      <div class="hacts"><button type="button" id="csbtn" class="icon" title="Search in chat (Ctrl+F)" aria-label="Search in chat (Ctrl+F)"><i data-i="search"></i></button><button type="button" id="nukebtn" class="icon" title="Nuke them" aria-label="Nuke them"><i data-i="nuke"></i></button><button type="button" id="ginfo" class="icon" title="Group settings" hidden data-i="info"></button></div>
+    </header>
     <div id="csbar" class="csbar" hidden>
       <input id="csq" placeholder="Search in this chat" autocomplete="off">
       <span id="cscount" class="cscount"></span>
@@ -89,10 +95,13 @@
       <button type="button" id="csdown" class="icon" title="Newer match (Shift+Enter)" aria-label="Newer match" data-i="down"></button>
       <button type="button" id="csx" class="icon" title="Close (Esc)" aria-label="Close search" data-i="close"></button>
     </div>
+    <div id="pinbar" class="csbar pinbar" hidden><i data-i="pin"></i><button type="button" id="pintext" title="Go to the message"></button><button type="button" id="pinx" class="icon" title="Unpin" aria-label="Unpin" data-i="close"></button></div>
     <button id="older" type="button" hidden></button>
     <div id="msgs"></div>
     <div id="toast" class="toast" hidden></div>
+    <div class="jumpwrap"><button type="button" id="jump" title="Go to the newest message" aria-label="Go to the newest message" hidden><i data-i="down"></i><span id="jumpn" class="badge" hidden></span></button></div>
     <div id="mentions" class="mentions" hidden></div>
+    <div id="emojisug" class="mentions" hidden></div>
     <button type="button" id="schedbar" class="schedbar" title="Scheduled messages" hidden></button>
     <div id="selbar" class="replybar selbar" hidden></div>
     <div id="linkbar" class="replybar" hidden>
@@ -107,6 +116,7 @@
     <div id="pastebar" class="replybar" hidden>
       <img id="pimg" class="pimg" alt="">
       <div class="rq"><b>Send image</b><span id="pinfo">Add a caption and press Enter</span></div>
+      <button type="button" id="ponce" class="icon" title="For one-time viewing" aria-label="For one-time viewing" data-i="once"></button>
       <button type="button" id="pedit" title="Crop, draw or write on it">Edit</button>
       <button type="button" id="pclose" class="icon" title="Discard image" data-i="close"></button>
     </div>
@@ -119,10 +129,11 @@
       <div id="fxrow" class="fxrow" role="group" aria-label="Voice effect"></div>
     </div>
     <div id="stickers" class="stickers" hidden>
-      <div class="ptabs" role="tablist"><button type="button" id="tabstk" class="on" role="tab">Stickers</button><button type="button" id="tabgif" role="tab">GIFs</button><button type="button" id="tabmusic" role="tab">Music</button></div>
+      <div class="ptabs" role="tablist"><button type="button" id="tabemoji" role="tab">Emoji</button><button type="button" id="tabstk" class="on" role="tab">Stickers</button><button type="button" id="tabgif" role="tab">GIFs</button><button type="button" id="tabmusic" role="tab">Music</button></div>
+      <div id="emojipane" class="ppane" hidden></div>
       <div id="stkpane" class="ppane">
         <div id="sgrid" class="sgrid"></div>
-        <button type="button" id="sadd" title="Add WebP stickers">+ Add</button>
+        <button type="button" id="sadd" title="Add WebP stickers"><i data-i="plus"></i> Add stickers</button>
       </div>
       <div id="gifpane" class="ppane" hidden>
         <input id="gifq" type="search" placeholder="Search GIFs" autocomplete="off" spellcheck="false">
@@ -131,23 +142,25 @@
       </div>
       <div id="musicpane" class="ppane" hidden>
         <input id="songq" type="search" placeholder="Search songs or artists" autocomplete="off" spellcheck="false">
-        <button type="button" id="lucky" class="luckybtn"><span class="dice" aria-hidden="true">&#127922;</span> I&#8217;m feeling lucky</button>
+        <button type="button" id="lucky" class="luckybtn"><i class="dice" data-i="dice"></i> I&#8217;m feeling lucky</button>
         <div id="songlist" class="songlist"></div>
       </div>
     </div>
     <div id="fxpop" class="fxpop" hidden></div>
     <div id="chanbar" class="chanbar" hidden><span>Only admins can post in this channel</span><button type="button" id="chanmute" class="cpill" hidden>Mute</button></div>
     <form id="composer" autocomplete="off">
-      <button type="button" id="attach" class="icon" title="Send a file" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.9 1.9 0 0 1-2.6-2.6l8.2-8.2"/></svg></button>
-      <div class="inwrap"><textarea id="input" rows="1" placeholder="Type a message" disabled></textarea><div id="typingbar" class="typingbar" hidden><span id="tav"></span><span class="dots"><i></i><i></i><i></i></span><span id="ttext"></span></div></div>
-      <button type="button" id="sbtn" class="icon" title="Stickers" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 12.5V8A4.5 4.5 0 0 0 16 3.5H8A4.5 4.5 0 0 0 3.5 8v8A4.5 4.5 0 0 0 8 20.5h4.5"/><path d="M20.5 12.5h-3a4 4 0 0 0-4 4v4"/><path d="M9 9.8v.4M15 9.8v.4"/><path d="M9 13.6c.8.7 1.8 1 3 1"/></svg></button>
-      <button type="button" id="fxbtn" class="icon" title="Voice effect: Original"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></button>
-      <button type="button" id="mic" class="icon" title="Record a voice message" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
-      <button id="sendbtn" title="Send" aria-label="Send" data-i="send"></button>
+      <button type="button" id="attach" class="icon" title="Add a photo, file, screenshot, video note, location, contact, poll or scheduled message" aria-label="Add" disabled><i data-i="plus"></i></button>
+      <div class="field">
+        <div class="inwrap"><textarea id="input" rows="1" placeholder="Message" disabled></textarea><div id="typingbar" class="typingbar" hidden><span id="tav"></span><span class="dots"><i></i><i></i><i></i></span><span id="ttext"></span></div></div>
+        <button type="button" id="sbtn" class="icon" title="Emoji, stickers, GIFs and music" aria-label="Emoji, stickers, GIFs and music" disabled><i data-i="smile"></i></button>
+        <button type="button" id="fxbtn" class="icon" title="Voice effect: Original" aria-label="Voice effect: Original"><i data-i="sparkle"></i></button>
+        <button type="button" id="mic" class="icon" title="Record a voice message" aria-label="Record a voice message" disabled><i data-i="mic"></i></button>
+        <button id="sendbtn" title="Send" aria-label="Send" data-i="send"></button>
+      </div>
     </form>
   </main>
 </div>
-<div id="modal" class="modal" hidden><div class="mbox" id="mbox"></div></div>
+<div id="modal" class="modal" data-tauri-drag-region hidden><div class="mbox" id="mbox"></div></div>
 <div id="rcpt" class="rcpt" hidden></div>
 <div id="drop" class="drop" hidden>Drop files to send</div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
@@ -159,6 +172,6 @@
 </svg>
 <script src="icons.js"></script>
 <script src="voicefx.js"></script>
-<script src="stickermaker.js"></script><script src="viewer.js"></script><script src="editor.js"></script><script src="lock.js"></script><script src="app.js"></script><script src="extras.js"></script>
+<script src="stickermaker.js"></script><script src="viewer.js"></script><script src="editor.js"></script><script src="lock.js"></script><script src="app.js"></script><script src="emojidata.js"></script><script src="chatview.js"></script><script src="sendmore.js"></script><script src="lists.js"></script><script src="batch.js"></script><script src="extras.js"></script>
 </body>
 </html>

@@ -51,7 +51,7 @@ func sendReaction(ctx context.Context, chat types.JID, id, emoji string) error {
 	if id == "" {
 		return errors.New("no message")
 	}
-	if len([]rune(emoji)) > 8 {
+	if len([]rune(emoji)) > 12 { // a couple with two skin tones is 10
 		return errors.New("that is not an emoji")
 	}
 	if chat.Server == types.NewsletterServer {

@@ -1,0 +1,135 @@
+/* Part of the design system, see design.css: start page, linking, app lock, menus, profile, stories, channels, freak mode. */
+
+/* ---- start page ---- */
+main.nochat .welcome{gap:20px;padding:64px 28px 28px}
+.welcome h1,.hhead h1{font-size:26px;font-weight:700;letter-spacing:-.01em}
+.welcome .hhead p{margin-top:2px;font-size:13px}
+.pill,.pill.on,.pill.off{align-self:flex-start;padding:4px 11px;background:var(--fill);color:var(--dim);font-size:12px;font-weight:500}
+.pill.on::before{background:var(--acc)}
+.hstats{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.hcard{gap:2px;padding:12px 14px;border-radius:var(--r-m);background:var(--fill);box-shadow:none}
+.hcard b{overflow:hidden;font-size:22px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.hcard span{overflow:hidden;font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.hcols{gap:20px}
+.hpanel{padding:0;border-radius:0;background:none;box-shadow:none}
+.hpanel h3{margin:0 10px 6px;font-size:13px;font-weight:600;letter-spacing:0;text-transform:none}
+.hchat{gap:10px;padding:8px 10px;border-radius:14px;transition:background var(--ease)}
+.hchat:hover{background:var(--fill)}
+.hchat .av{width:40px;height:40px;font-size:16px}
+.hchat .n{font-size:13.5px;line-height:18px}
+.hchat .p{font-size:12.5px;line-height:16px}
+.hchat .p .ico{margin-right:3px}
+.hmeta{gap:3px;font-size:11.5px;font-variant-numeric:tabular-nums}
+.hmeta .badge{min-width:17px;padding:0 5px;font-size:11px;font-weight:600}
+.htips{padding:4px 14px;border-radius:var(--r-m);background:var(--fill)}
+.htips li{padding:8px 0;border-top-color:var(--line);font-size:13px}
+.htips b{color:var(--text)}
+kbd,.krow kbd{padding:1px 6px;border:0;border-radius:6px;background:var(--fill-2);color:var(--text);font:600 11.5px "Segoe UI",system-ui,sans-serif}
+@media (max-width:760px){main.nochat .welcome{gap:14px;padding:58px 16px 16px}.hstats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ---- linking with the phone ---- */
+.pair{gap:6px;padding:20px;overflow-y:auto;background:var(--bg);text-align:center}
+.pair h1{margin:0;font-size:26px;font-weight:700}
+.pair p{margin:0;color:var(--dim);font-size:13px}
+.pair img{margin:14px 0 10px;padding:12px;border-radius:var(--r-l);box-shadow:0 0 0 1px var(--line),var(--lift)}
+.pair #status{padding:4px 12px;border-radius:var(--r-full);background:var(--fill);font-size:12.5px}
+@media (max-height:480px){.pair img{width:200px;height:200px;margin:8px 0 6px}}
+
+/* ---- app lock ---- */
+#lock{background:var(--bg)}
+.lkbox{gap:8px}
+.lkbox h1{font-size:20px;font-weight:600}
+.lkbox p{margin:0;font-size:13px;line-height:1.45}
+.lkic.bad{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.lkbox .pin{height:36px;padding:0 14px;border:0;border-radius:var(--r-full);background:var(--fill-2)}
+.lkbox .psend{height:36px;min-height:36px!important;padding:0 16px!important;background:var(--out);box-shadow:none!important;color:#fff;font-size:13.5px;font-weight:600}
+.lkbox .psend.danger{background:var(--bad)}
+.lkforgot{min-height:30px!important;font-weight:400}
+.lkforgot:hover{color:var(--text)!important}
+@media (max-height:480px){.lkic{width:48px;height:48px}}
+
+/* ---- menus ---- */
+html :is(.tbmenu,.cmenu){min-width:200px;padding:5px;animation:tbmenuin var(--spring)}
+html :is(.tbmenu,.cmenu) button{min-height:0!important;box-shadow:none!important;transition:none}
+html :is(.tbmenu,.cmenu) button:active{transform:none}
+.tbmenu .ico{color:var(--dim)}
+.tbmenu button:hover .ico{color:inherit}
+html .cmenu button.danger{color:var(--bad)}
+html .cmenu button.danger:hover{color:#fff}
+
+/* ---- your profile ---- */
+html .mepop{width:290px;padding:8px;animation:tbmenuin var(--spring)}
+.mphead{padding:6px 8px 10px}
+.mphead b{font-size:15px;font-weight:600}
+.mphead small.on{color:var(--acc)}
+.mpcam{background:#0008;color:#fff;transition:opacity var(--ease)}
+.mpbtn{height:32px;min-height:0!important;padding:0 10px!important;border-radius:var(--r-s)!important;font-size:13px;font-weight:400}
+.mpbtn:hover{background:var(--c-out)!important;color:#fff}
+.mpbtn.danger{color:var(--bad)}
+.mpbtn.danger:hover{background:var(--bad)!important;color:#fff}
+.mpsep{background:var(--line)}
+.mepop .srow{gap:10px;padding:8px 10px;border-radius:var(--r-s);font-size:13px}
+.mepop .srow:hover{background:var(--fill)}
+.mepop .stx small{font-size:11.5px;line-height:1.35}
+
+/* ---- stories: the panel ---- */
+html .spanel{width:330px;border-radius:var(--r-l);animation:spanelin var(--spring)}
+.shd{gap:6px;padding:14px 12px 8px 18px}
+.shd b{font-size:15px;font-weight:600;letter-spacing:0}
+#snew{display:inline-flex;align-items:center;gap:4px;min-height:28px!important;height:28px;padding:0 12px 0 8px!important;border-radius:var(--r-full);background:var(--fill-2);box-shadow:none!important;color:var(--text);font-size:12.5px!important;font-weight:500}
+#snew svg{width:15px;height:15px}
+#sclose{width:28px!important;height:28px!important;background:transparent!important}
+#sclose:hover{background:var(--fill-2)!important}
+#sclose::before,#sclose::after{content:none}
+#slist{padding:0 8px 10px}
+.srow2{gap:10px;padding:7px 10px;border-radius:14px;transition:background var(--ease)}
+.srow2:hover{background:var(--fill)}
+.srow2 .n{font-size:13.5px}
+.srow2 .p{font-size:12.5px}
+.srow2 .badge{min-width:17px;padding:0 5px;font-size:11px;font-weight:600}
+.ring{width:48px;height:48px;padding:2px;background:var(--fill-2)}
+.ring.new{background:var(--acc)}
+.ring .av{border:2px solid var(--panel);font-size:16px}
+.sempty{padding:30px 18px}
+
+/* ---- stories: the viewer. Its card keeps clear of the window buttons ---- */
+.sview{background:#000000e0;-webkit-backdrop-filter:none;backdrop-filter:none;--text:#fff;--dim:#ffffffa8;color:#fff}
+.scol{gap:12px}
+.scol .scard{width:min(400px,calc(100vw - 240px));height:min(740px,calc(100vh - 86px));border-radius:var(--r-l);box-shadow:0 0 0 1px #ffffff1f;animation:spop var(--spring)}
+.sfoot{width:min(400px,calc(100vw - 240px))}
+.shead{text-shadow:none}
+.shead b{font-size:13.5px;font-weight:600}
+.shead .sclosebtn{flex:none;background:#0006;color:#fff}
+.shead .sclosebtn:hover{background:#0009}
+.stext{font-size:24px;font-weight:600;background:var(--c-out)}
+.sfoot form{gap:8px}
+.sfoot .ipill{background:var(--c-out);color:#fff}
+.sfoot .ipill.danger{background:#ffffff1f;color:#ff7a72}
+
+/* ---- posting a story ---- */
+.mbox textarea.sttext{min-height:150px;padding:24px!important;border-radius:var(--r-m)!important;color:#fff;font-size:20px;font-weight:600;text-align:center;transition:background var(--ease)}
+.mbox .edsw{width:26px;height:26px;border-radius:50%!important}
+
+/* ---- communities and channels ---- */
+html[data-glass] .chat:hover:not(.sel){background:var(--fill);box-shadow:none}
+html[data-side="off"] #chats{scrollbar-width:none} /* no room beside the pictures */
+.comhead{color:var(--dim)}
+.cnote{padding:12px 10px;font-size:12.5px}
+html .chanadd{display:flex;align-items:center;justify-content:flex-start;gap:5px;height:28px;min-height:0!important;margin:2px 0 4px;padding:0 10px!important;background:transparent;box-shadow:none!important;color:var(--acc);font-size:12.5px!important;font-weight:500}
+html .chanadd:hover{background:var(--fill)}
+.vtick{width:13px;height:13px}
+.chat.sel .vtick{background:#fff;color:var(--c-out)}
+html .chanbar{min-height:38px;padding:4px 6px 4px 16px;font-size:12.5px}
+html .chanbar .cpill{height:28px;padding:0 14px!important;background:var(--fill-2);color:var(--text)}
+
+/* ---- freak mode keeps its own colours; the glow sits on the field, and the header stays clear ---- */
+main[data-freak]{color:var(--text)}
+html:has(main[data-freak]) #winbar button{color:#fff}
+html main[data-freak] .hdr{box-shadow:none}
+main[data-freak] .field{box-shadow:0 0 0 1px #ff335566,0 0 18px #ff335533}
+main[data-freak] .field:focus-within{box-shadow:0 0 0 1.5px #ff3355aa,0 0 20px #ff335544}
+main[data-freak] .m:not(.me):not(.stk){box-shadow:inset 0 0 0 1px #ff335533}
+main[data-freak] .m.me{box-shadow:none}
+main[data-freak] .m.media:not(:has(> :is(.cap,.file,.vp,.quote,.s,.fwd))){background:none!important;box-shadow:none!important}
+
+@media (prefers-reduced-motion:reduce){html :is(.tbmenu,.cmenu,.mepop,.spanel),.scol .scard{animation:none}}

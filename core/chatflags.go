@@ -26,18 +26,20 @@ const (
 	flagMute    = "mute"    // value: unix time until which the chat is silent, or mutedForever
 	flagPin     = "pin"     // value: unix time at which it was pinned
 	flagArchive = "archive" // value: 1
+	flagUnread  = "unread"  // marked as unread, as a reminder; value: 1
 
 	mutedForever = -1
 	maxPinned    = 3                  // the phone has room for no more
 	flagSyncAge  = 7 * 24 * time.Hour // a change WhatsApp has not taken for this long is given up
 )
 
-var flagColumn = map[string]string{flagMute: "muted_until", flagPin: "pinned", flagArchive: "archived"}
+var flagColumn = map[string]string{flagMute: "muted_until", flagPin: "pinned", flagArchive: "archived", flagUnread: "marked"}
 
 type chatFlags struct {
 	Archived bool
 	Pinned   int64
 	Muted    int64
+	Marked   bool
 }
 
 // flagChange is a change WhatsApp does not know about yet.
@@ -74,8 +76,8 @@ func putFlag(chat, flag string, value int64) bool {
 
 func emitFlags(chat string) {
 	var f chatFlags
-	_ = db.QueryRow(`SELECT archived,pinned,muted_until FROM chats WHERE jid=?`, chat).Scan(&f.Archived, &f.Pinned, &f.Muted)
-	emit(map[string]any{"type": "chat_flags", "jid": chat, "archived": f.Archived, "pinned": f.Pinned, "muted": f.Muted})
+	_ = db.QueryRow(`SELECT archived,pinned,muted_until,marked FROM chats WHERE jid=?`, chat).Scan(&f.Archived, &f.Pinned, &f.Muted, &f.Marked)
+	emit(map[string]any{"type": "chat_flags", "jid": chat, "archived": f.Archived, "pinned": f.Pinned, "muted": f.Muted, "marked": f.Marked})
 }
 
 // setFlag makes a change you asked for: it applies here right away and is queued for WhatsApp. A value of 0 clears it.
@@ -118,6 +120,8 @@ func flagCommand(ctx context.Context, c command) error {
 		if c.Value {
 			value = now.Unix()
 		}
+	case "mark_unread":
+		flag, value = flagUnread, 1
 	case "mute_chat": // Seconds: how long, 0 to unmute, negative for always
 		flag = flagMute
 		if c.Seconds < 0 {
@@ -167,6 +171,9 @@ func flagPatch(target types.JID, ch flagChange) appstate.PatchInfo {
 	case flagArchive:
 		ts, key := lastMessageKey(target, ch.Chat)
 		p = appstate.BuildArchive(target, ch.Value != 0, ts, key)
+	case flagUnread:
+		ts, key := lastMessageKey(target, ch.Chat)
+		p = appstate.BuildMarkChatAsRead(target, ch.Value == 0, ts, key)
 	}
 	p.Timestamp = time.UnixMilli(ch.TS)
 	return p

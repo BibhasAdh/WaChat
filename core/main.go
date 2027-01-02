@@ -63,6 +63,9 @@ type command struct {
 	Offset    int      `json:"offset"` // gallery: how many to skip
 	At        int64    `json:"at"`     // when to send, in unix seconds
 	Ref       int64    `json:"ref"`    // number of a scheduled message
+	Lat       float64  `json:"lat"`
+	Lng       float64  `json:"lng"`
+	Thumb     string   `json:"thumb"` // base64 JPEG
 }
 
 func main() {

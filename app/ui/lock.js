@@ -53,7 +53,9 @@ const AppLock = (() => {
       code.value = ""; wrong.textContent = err;
       if (err) code.focus(); else unlock();
     };
-    return h("div", { id: "lock" }, form);
+    const box = h("div", { id: "lock" }, form);
+    box.setAttribute("data-tauri-drag-region", "");
+    return box;
   }
   function forgot(form) {
     const wrong = h("div", { class: "lkwrong", role: "alert" });
@@ -66,7 +68,7 @@ const AppLock = (() => {
       drafts.clear(); chats.clear(); goHome(); waiting = null;
       unlock();
     } }, "Unlink and delete");
-    form.replaceChildren(h("h1", {}, "Start over?"),
+    form.replaceChildren(h("div", { class: "lkic bad" }, ico("warn", 30)), h("h1", {}, "Start over?"),
       h("p", { class: "dim" }, "The code cannot be recovered. You can unlink WaChat from your phone instead: that deletes the messages, media, drafts and scheduled messages on this computer. Your phone keeps everything. Afterwards you link WaChat again with a QR code."),
       wrong, sure, h("button", { type: "button", class: "lkforgot", onclick: () => { document.getElementById("lock").replaceWith(screen()); focusCode(); } }, "Back"));
   }
@@ -76,7 +78,7 @@ const AppLock = (() => {
     if (!isOn() || isLocked()) return;
     const box = $("msgs");
     wasAtEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    PhotoViewer.close(); closeStories(); cancelRecording(); playing?.stop(); ddClose?.();
+    PhotoViewer.close(); VideoNote.close(); closeStories(); cancelRecording(); playing?.stop(); ddClose?.();
     document.querySelectorAll("#msgs video").forEach((v) => v.pause());
     root.setAttribute("data-locked", "");
     document.body.appendChild(screen());
@@ -88,7 +90,11 @@ const AppLock = (() => {
     lastUse = Date.now();
     if (wasAtEnd) stickBottom();
     const c = waiting; waiting = null;
-    if (c) openChat(c); else { $("input").focus(); markCurrentRead(); }
+    if (c) openChat(c); else {
+      const top = [...document.querySelectorAll(".lb,.batch,.ed")].pop(); // what was open before is still there, and on top
+      if (top) top.focus(); else if (!$("modal").hidden) $("mbox").querySelector("input,textarea,button")?.focus(); else backToInput();
+      markCurrentRead();
+    }
   }
   if (isOn()) root.setAttribute("data-locked", ""); // from the very first moment; start() adds the form
 
@@ -101,7 +107,7 @@ const AppLock = (() => {
   }
   // While it is locked no shortcut reaches the app. Ctrl+L locks it.
   window.addEventListener("keydown", (e) => {
-    if (isLocked()) { if (!e.target.closest?.("#lock,#titlebar")) { e.preventDefault(); focusCode(); } e.stopPropagation(); }
+    if (isLocked()) { if (!e.target.closest?.("#lock,#winbar")) { e.preventDefault(); focusCode(); } e.stopPropagation(); }
     else if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "l" && isOn()) { e.preventDefault(); e.stopPropagation(); lock(); }
   }, true);
   for (const ev of ["paste", "mouseup"]) window.addEventListener(ev, (e) => { if (isLocked()) e.stopPropagation(); }, true);

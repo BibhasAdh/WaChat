@@ -1,0 +1,148 @@
+/* Part of the design system, see design.css. Panels around the composer, and messages that are more than text. */
+
+/* ---- sticker, GIF and music panel ---- */
+html .stickers{top:62px!important;right:14px;bottom:66px!important;width:min(340px,calc(100% - 28px));gap:8px;padding:10px!important;border-radius:var(--r-l)!important}
+.stickers .ptabs{gap:0;padding:2px;background:var(--fill)}
+.stickers .ptabs button{height:26px;color:var(--text)!important;font-size:12px;font-weight:500;transition:background var(--ease)}
+.stickers .ptabs button.on{background:var(--fill-2)!important;color:var(--text)!important;font-weight:600}
+.stickers .ppane{gap:8px}
+#gifq,#songq,.gifkey input{flex:none;height:30px;padding:0 13px;border-radius:var(--r-full);background:var(--fill);font-size:13px}
+:is(#gifq,#songq,.gifkey input):focus{outline:2px solid color-mix(in srgb,var(--acc) 70%,transparent);outline-offset:0;box-shadow:none}
+.stickers .sgrid{gap:4px}
+.stickers .sgrid img,.gifgrid img{border-radius:var(--r-s);transition:background var(--ease)}
+.stickers .sgrid img:hover{transform:none;background:var(--fill-2)}
+.gifgrid img{margin-bottom:6px;background:var(--fill)}
+.gifgrid img:hover{transform:none;filter:none;opacity:.85}
+.srm{background:#000a;color:#fff}
+.stickers :is(#sadd,.gifsave,.luckybtn){display:flex;align-items:center;justify-content:center;gap:6px;width:100%;height:32px;min-height:0!important;padding:0 14px!important;border-radius:var(--r-full)!important;box-shadow:none!important;font-size:13px;font-weight:500;transition:background var(--ease),transform var(--spring)}
+.stickers :is(#sadd,.luckybtn){background:var(--fill)!important;color:var(--acc)!important}
+.stickers :is(#sadd,.luckybtn):hover{transform:none;filter:none;background:var(--fill-2)!important}
+.stickers .gifsave{background:var(--out)!important;color:#fff!important}
+.stickers .empty{padding:14px 6px;line-height:1.45;text-align:center}
+.gifcredit{letter-spacing:0;text-transform:none}
+.songlist{gap:1px}
+.srowsong{padding:6px 8px;border-radius:14px;transition:background var(--ease)}
+.srowsong:hover,.srowsong:focus-visible{background:var(--fill)}
+.sart{width:40px;height:40px;border-radius:var(--r-s);background:var(--fill)}
+.sinfo b{font-size:13px;font-weight:600}
+.srowsong :is(.sspot,.ssend.ic){background:transparent!important;color:var(--dim)!important;transition:background var(--ease),color var(--ease)}
+.srowsong :is(.sspot,.ssend.ic):hover{transform:none;background:var(--fill-2)!important;color:var(--text)!important}
+.srowsong .ssend.ic{color:var(--acc)!important}
+:is(.sspot,.lkspot) circle{fill:currentColor}
+:is(.sspot,.lkspot) path{stroke:var(--panel)}
+.luckycard{gap:10px;padding:18px 12px 14px;border:0;border-radius:var(--r-m);background:var(--fill);animation-duration:.34s}
+.lkart .sart{width:104px;height:104px;border-radius:var(--r-s);box-shadow:var(--lift)}
+.lkinfo small{color:var(--dim);font-size:11.5px;font-weight:400;letter-spacing:0;text-transform:none}
+.lkbtns .ssend.big,.lkagain,.lkspot{height:30px;padding:0 14px!important;font-size:12.5px;font-weight:500}
+.ssend.big{background:var(--out)!important;color:#fff!important}
+.lkagain,.lkagain:hover{background:var(--fill-2)!important}
+.lkspot,.lkspot:hover{background:transparent!important;color:var(--dim)!important}
+.lkspot:hover{color:var(--text)!important}
+
+/* ---- voice recording and effects ---- */
+html .recbar{gap:8px;padding:8px 8px 10px 14px;border:0;background:var(--float)}
+.recbar b{color:var(--text);font-size:13.5px;font-weight:600}
+.recdot{width:9px;height:9px;background:var(--bad)}
+.recbar .rbrow{gap:8px}
+.replybar.recbar .rq{padding-left:0;border:0;font-size:12.5px}
+#recsend{min-height:28px!important;padding:0 14px!important;background:var(--out);color:#fff;box-shadow:none!important;font-size:12.5px;font-weight:500}
+#mic.rec{background:transparent;color:var(--bad)}
+.fxchip,.fxchip:hover{height:26px;padding:0 11px!important;border:0!important;background:var(--fill)!important;font-size:12px!important;transition:background var(--ease)}
+.fxchip:hover{background:var(--fill-2)!important}
+.fxchip.sel{background:var(--out)!important;color:#fff!important;box-shadow:none!important}
+html .fxpop{right:14px;bottom:62px;gap:5px;max-width:min(300px,calc(100% - 28px));padding:10px}
+#fxbtn.on{background:var(--tint);color:var(--acc);box-shadow:none}
+
+/* ---- bars above the composer ---- */
+.replybar{min-height:44px;padding:5px 7px 5px 12px}
+.replybar .rq{padding-left:9px;border-left:3px solid var(--acc)}
+.replybar b{font-size:12px;font-weight:600}
+.replybar span{font-size:12.5px}
+.selbar{gap:5px;padding-right:10px}
+.pimg{width:36px;height:36px}
+html .mentions{max-height:min(216px,40vh);padding:5px!important}
+.mi{padding:0 10px!important;min-height:30px;border:0;border-radius:var(--r-s);font-size:13px;transition:none}
+.mi:hover{background:var(--fill)!important}
+.mi.sel{background:var(--c-out)!important;box-shadow:none;color:#fff}
+.mi.sel span:first-child,.mi.sel span:last-child{color:inherit;font-weight:400}
+.csbar input{background:transparent;font-size:13px}
+.csbar input:focus-visible{outline:0}
+.csbar .icon{width:28px;height:28px;min-height:28px}
+mark.csm{background:#ffd60a;color:#000;border-radius:4px}
+
+/* ---- reactions ---- */
+.rxpick{gap:1px;padding:4px;animation-duration:.2s}
+.rxp{width:34px;height:34px;box-shadow:none!important;font-size:20px;transition:transform var(--spring),background var(--ease)}
+.rxp:hover{transform:scale(1.15);background:var(--fill-2)}
+.rxp.on{background:var(--tint)}
+.rx{gap:3px}
+.rxc{box-shadow:none!important;font-size:12.5px}
+.m.me .rxc.mine{background:var(--fill-2);box-shadow:inset 0 0 0 1px #fff9!important}
+.m.stk>.rx .rxc{background:var(--in)}
+.m.media:not(:has(> :is(.cap,.file,.vp,.quote,.s,.fwd)))>.rx .rxc{--text:var(--c-text);background:var(--in);color:var(--c-text)}
+
+/* ---- right-click actions: one menu instead of a stack of pills ---- */
+.mact{gap:0!important;padding:5px;border-radius:var(--r-m);background:color-mix(in srgb,var(--panel) 97%,var(--text));box-shadow:var(--rim),0 12px 40px #0004;transition:transform var(--spring),opacity var(--ease),visibility 0s .22s,max-height 0s .22s}
+.m.me .mact,.m:not(.me) .mact{align-items:stretch}
+.m:not(.acts) .mact{padding:0}
+.m.acts .mact{transition:transform var(--spring),opacity var(--ease),visibility 0s}
+html .mact .abtn{width:auto;height:30px;gap:9px;padding:0 14px 0 9px!important;border-radius:var(--r-s)!important;background:transparent;box-shadow:none!important;font-size:13px;font-weight:400}
+.mact .abtn:active{transform:none}
+
+/* ---- special messages ---- */
+.m .s{margin-bottom:1px;font-size:11.5px}
+.fwd,.m.me .fwd{display:flex;align-items:center;color:var(--dim);font-size:11.5px;font-style:normal;opacity:1}
+.quote b{font-weight:600}
+.quote span{font-size:12.5px}
+.m.media .quote{border-radius:13px}
+.file{gap:10px;padding:5px 10px 5px 5px}
+.file .fn{font-size:13.5px}
+.m.once{gap:10px;min-width:0;padding:8px 14px 8px 8px}
+.m.once .onceic{width:36px;height:36px;background:var(--fill-2);color:var(--acc)}
+.m.once .oncet b{font-size:13.5px;font-weight:600}
+.m.me .mcic{background:var(--fill-2)}
+.mctx b{font-size:13.5px;font-weight:600}
+.m.me .mctx small{color:var(--dim);opacity:1}
+.m .mcmap{border-radius:12px}
+.mcbtn{height:28px;background:var(--fill-2);color:var(--acc);font-weight:500;transition:background var(--ease)}
+.mcbtn:hover:not(:disabled){background:color-mix(in srgb,var(--text) 20%,transparent)}
+.mcbtn:disabled{background:var(--fill);color:var(--dim);opacity:1}
+.mcnote{color:var(--dim);opacity:1}
+.mcards .mcard+.mcard{border-color:var(--line)}
+.m.carded{min-width:min(220px,100%)}
+.m.pollmsg{width:min(300px,82%);min-width:0}
+.poll .pq{font-size:14px;font-weight:600}
+:is(.poll .phint,.pfoot,.pcnt){color:var(--dim);opacity:1}
+.popt{margin-bottom:5px;border-radius:var(--r-s)!important;background:var(--fill);box-shadow:none!important;font-size:13.5px}
+.popt:hover{background:var(--fill-2)}
+.pchk{border-width:1.5px}
+.pbar{background:var(--fill-2)}
+.pbar b{transition:width var(--spring)}
+.m.stk .star{border:0;background:#0008;color:#fff}
+.m.stk .star .ico,.srm .ico{vertical-align:0}
+.m.stk>.mtime{border-radius:var(--r-full);background:#0008}
+.m.media.vnote,html[data-glass] .m.media.vnote{padding:0!important}
+.m.vnote .play{display:flex;align-items:center;justify-content:center;gap:4px;color:#fff;font-size:12.5px;font-weight:600}
+.m.vnote .play .ico{filter:drop-shadow(0 1px 3px #000a)}
+.m.album>.mtime{padding:4px 8px 3px}
+.vtick{width:13px;height:13px}
+.vtick .ico{vertical-align:0}
+.m.kind{font-style:normal}
+
+/* compact: tighter, same shapes */
+[data-compact] #msgs{gap:1px!important}
+html[data-compact] .m:not(.media):not(.stk):not(.album):not(.once):not(:has(> .vp)){padding:5px 11px!important;border-radius:var(--r-m)}
+html[data-compact] .m.tend{margin-bottom:5px}
+
+@media (max-height:480px){html .stickers{top:50px!important}}
+@media (prefers-reduced-motion:reduce){.mact,.m.acts .mact,.rxp,.pbar b{transition:none}}
+
+/* ---- corrections to older rules ---- */
+.quote .ico,.replybar .ico{display:inline-flex}
+html :is(.attmenu,.tbmenu,.cmenu) button:not(:hover){background:none!important}
+html :is(.attmenu,.tbmenu,.cmenu) button{min-height:0!important;box-shadow:none!important}
+html .m.stk{padding:0!important}
+html .m.media.vnote:not(:has(> :is(.cap,.file,.vp,.quote,.s,.fwd)))>.mtime{position:static;margin-top:4px;padding:0 8px;background:none;color:var(--c-dim)}
+.stickers .ptabs button{min-height:0!important}
+.lkbtns .ssend.big,.lkagain,.lkspot{min-height:0!important}
+#csbar:not([hidden])~#older{top:104px}

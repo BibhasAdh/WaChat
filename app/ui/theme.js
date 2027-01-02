@@ -4,9 +4,9 @@
 (function () {
   const KEY = "wachat-theme";
   const THEMES = [
-    { id: "system",   name: "System",   swatch: "linear-gradient(135deg,#111b21 50%,#efeae2 50%)" },
-    { id: "dark",     name: "Dark",     swatch: "linear-gradient(135deg,#111b21 50%,#25d366 50%)" },
-    { id: "light",    name: "Light",    swatch: "linear-gradient(135deg,#efeae2 50%,#00a884 50%)" },
+    { id: "system",   name: "System",   swatch: "linear-gradient(135deg,#1c1c1e 50%,#fff 50%)" },
+    { id: "dark",     name: "Dark",     swatch: "linear-gradient(135deg,#1c1c1e 50%,#0a6fe0 50%)" },
+    { id: "light",    name: "Light",    swatch: "linear-gradient(135deg,#fff 50%,#0a6fe0 50%)" },
     { id: "midnight", name: "Midnight", swatch: "linear-gradient(135deg,#000000 50%,#25d366 50%)" },
     { id: "ocean",    name: "Ocean",    swatch: "linear-gradient(135deg,#0b1622 50%,#3fb6ff 50%)" },
     { id: "forest",   name: "Forest",   swatch: "linear-gradient(135deg,#0f1a14 50%,#6bd98a 50%)" },
@@ -20,10 +20,10 @@
   }
   let saved = "system";
   try { saved = localStorage.getItem(KEY) || "system"; } catch (_) { /* storage unavailable: keep default */ }
-  // Liquid glass options are opt-in: blur, refraction and animation all cost GPU time, so everything
-  // defaults to off. Each option maps to an attribute / variable on <html> that style.css reads.
+  // Glass is on by default and limited to small floating controls. Refraction and animation cost more
+  // GPU time, so those are opt-in. Each option maps to an attribute / variable on <html> that style.css reads.
   const OKEY = "wachat-fx";
-  const DEFAULTS = { glass: false, refract: false, aurora: false, blur: 22, fps: 12 };
+  const DEFAULTS = { glass: true, refract: false, aurora: false, blur: 22, fps: 12 };
   const FPS = [12, 24, 60]; // how often the drifting background is redrawn: every redraw re-blurs every glass panel
   const root = document.documentElement;
   function applyFx(o) {

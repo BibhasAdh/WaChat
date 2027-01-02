@@ -1,0 +1,161 @@
+/* Part of the design system, see design.css: settings, info pages, gallery and lists, dialogs, dropdowns. */
+
+/* ---- small dialogs: a floating panel over a dimmed window ---- */
+html .modal,html[data-glass] .modal{background:#0005;-webkit-backdrop-filter:none;backdrop-filter:none}
+html .mbox,html[data-glass] .mbox,html .mbox.ios,html[data-glass] .mbox.ios,html .rcpt .card,html[data-glass] .rcpt .card{width:min(420px,calc(100vw - 32px));max-width:none;border:0;border-radius:var(--r-l);background:color-mix(in srgb,var(--panel) 98%,var(--text));color:var(--text);box-shadow:var(--rim),0 12px 40px #0004;-webkit-backdrop-filter:none;backdrop-filter:none}
+html[data-glass] .modal:not(.full) .mbox,html[data-glass] .rcpt .card{background:color-mix(in srgb,var(--panel) 82%,transparent);-webkit-backdrop-filter:blur(var(--blur)) saturate(170%);backdrop-filter:blur(var(--blur)) saturate(170%)}
+html .mbox::before,html .mbox::after,html .rcpt .card::before{content:none!important}
+.modal:not(.full):not([hidden]) .mbox{animation:dlgin var(--spring)}
+@keyframes dlgin{from{opacity:0;transform:scale(.94)}}
+html .mbox .mscroll{max-height:calc(100vh - 32px);padding:20px}
+html .mbox h2{margin:0 36px 12px 0;font-size:16px;font-weight:600;line-height:24px;overflow-wrap:anywhere}
+html .mbox .mclose{position:absolute;z-index:3;top:16px;right:16px;float:none;display:grid;place-items:center;width:28px;height:28px;min-height:0!important;border-radius:var(--r-full)!important;background:var(--fill)!important;color:var(--dim)!important;box-shadow:none!important;transition:background var(--ease)}
+html .mbox .mclose:hover{background:var(--fill-2)!important;color:var(--text)!important}
+.mbox p{font-size:13px;line-height:1.4}
+
+/* text fields */
+html .mbox :is(input[type=text],input[type=password],input.pin,textarea,select):not(.iinput,.sttext){min-height:34px;padding:7px 12px;border:0;border-radius:var(--r-s);outline:0;background:var(--fill);color:var(--text);font-size:13.5px;box-shadow:inset 0 0 0 1px var(--line)}
+html .mbox :is(input[type=text],input[type=password],input.pin,textarea):not(.iinput,.sttext):focus{box-shadow:inset 0 0 0 1px var(--acc),0 0 0 3px var(--tint)}
+.mbox ::placeholder{color:var(--dim)}
+
+/* buttons: one main action is tinted, the others are grey */
+html .mbox :is(.psend,.delall){width:100%;height:36px;min-height:36px!important;margin-top:6px;padding:0 16px!important;border-radius:var(--r-full)!important;background:var(--out)!important;color:#fff!important;box-shadow:none!important;font-size:13.5px!important;font-weight:600}
+html .mbox :is(.delall,.psend.danger){background:var(--bad)!important}
+.delall:hover{transform:none}
+html .mbox :is(.ghost,.sbtn,.dndnote button){display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;height:30px;min-height:0!important;padding:0 13px!important;border:0;border-radius:var(--r-full)!important;background:var(--fill-2);color:var(--text);box-shadow:none!important;font-size:12.5px!important;font-weight:500}
+html .updbtns .primary{background:var(--out)!important;color:#fff!important}
+html .mbox.ios .ipill{min-height:28px!important;padding:0 12px!important;background:var(--out);color:#fff;font-size:12.5px!important;font-weight:500}
+html .mbox.ios .ipill.ghost{background:var(--fill-2);color:var(--text)}
+html .mbox.ios .ipill.danger{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.mbox .padd{min-height:0!important;padding:6px 2px!important;background:none!important;box-shadow:none!important;color:var(--acc);font-size:13px!important;font-weight:500}
+.delcorner{margin:10px 0 -8px;justify-content:center}
+.relnotes{border-radius:var(--r-s);background:var(--fill)}
+.plabel{margin:10px 2px 6px;color:var(--dim);opacity:1;font-weight:500}
+.pmulti{font-size:13px!important;color:var(--text)!important}
+.pmulti input{accent-color:var(--out)}
+.mbox.ios .irow-danger,.mbox.ios .irow-accent{min-height:40px!important;box-shadow:none!important;font-size:13.5px!important;font-weight:500!important}
+.mbox.ios .irow-danger{color:var(--bad)}
+.mbox.ios :is(.irow-danger,.irow-accent):hover{background:var(--fill)}
+
+/* lists of people and chats */
+.mlist{max-height:min(46vh,380px);margin:8px -8px 0}
+html .mitem,html .fwlist .mitem{gap:10px;padding:6px 8px!important;border-radius:var(--r-s)!important;font-size:13.5px}
+html .mitem:hover,html .fwlist .mitem:hover{background:var(--fill)}
+.mitem .av{font-size:13px}
+.mitem small{font-size:12px}
+.fwchk{width:20px;height:20px;border-width:1.5px}
+.mitem.on .fwchk{border-color:var(--out);background:var(--out);color:#fff}
+.fwlist+.psend{margin-top:12px}
+
+/* ---- pages that fill the window ---- */
+html .modal.full{inset:0;padding:0;background:var(--bg)!important;animation:pagein var(--spring);-webkit-backdrop-filter:none;backdrop-filter:none}
+@keyframes pagein{from{opacity:0;transform:scale(.985)}}
+html .modal.full .mbox.settings{width:100%;height:100%;margin:0;padding:0;border-radius:0;animation:none;background:none!important;box-shadow:none!important}
+html .modal.full .mbox.settings .mscroll{display:grid;grid-template-columns:228px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:0;height:100%;max-height:none;padding:var(--gap);border-radius:0;overflow:hidden}
+.modal.full .mscroll::before{content:"";grid-area:1/1/3/2;border-radius:var(--r-l);background:var(--panel);box-shadow:var(--rim);pointer-events:none} /* the same panel as the sidebar */
+html .modal.full .mbox.settings h2{grid-area:1/1/2/2;align-self:start;margin:0;padding:10px 14px 8px 46px;overflow:hidden;font-size:15px;font-weight:600;line-height:28px;letter-spacing:0;text-overflow:ellipsis;white-space:nowrap}
+html .modal.full .mbox.settings .mclose{top:18px;left:18px;right:auto;color:var(--text)!important;background:transparent!important}
+html .modal.full .mbox.settings .mclose:hover{background:var(--fill-2)!important}
+html .modal.full .mbox.settings .stabs{grid-area:2/1/3/2;flex-direction:column;flex-wrap:nowrap;gap:1px;margin:0;padding:4px 8px 10px;overflow-y:auto}
+html .modal.full .mbox .stab{display:flex;flex:none;align-items:center;gap:9px;height:34px;min-height:0!important;padding:0 10px!important;border-radius:var(--r-s)!important;background:transparent!important;color:var(--text)!important;font-size:13px!important;font-weight:500;text-align:left}
+.stab .ico{color:var(--acc)}
+.stab span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html .modal.full .mbox .stab:hover{background:var(--fill)!important}
+html .modal.full .mbox .stab.on{background:var(--out)!important;color:#fff!important}
+.stab.on .ico{color:inherit}
+html .modal.full .mbox.settings .spage{grid-area:1/2/3/3;width:100%;max-width:none;min-height:0;margin:0;padding:44px max(24px,calc((100% - 660px)/2)) 32px;overflow-y:auto}
+html .modal.full .mbox.single .mscroll{grid-template-columns:minmax(0,1fr)}
+.modal.full .mbox.single .mscroll::before,.mbox.single .stabs{display:none!important}
+html .modal.full .mbox.single .spage{grid-area:2/1/3/2;padding-top:0}
+
+.ssec,html .mbox h2+.ssec{margin:22px 12px 7px;color:var(--text);font-size:13px;font-weight:600;letter-spacing:0;text-transform:none}
+.spage>.ssec:first-child,.spage>.gal>.ssec:first-child{margin-top:0}
+.icard,html[data-glass] .icard{overflow:hidden;border-radius:var(--r-m);background:var(--fill);box-shadow:none}
+.spage .icard{margin:0}
+.icard>*+*,.icard .gopts>*+*{border-top:1px solid var(--line)}
+html .irow,html .icard .srow{display:flex;align-items:center;gap:12px;min-height:44px;margin:0;padding:8px 14px;font-size:13px}
+.mbox .stx b{font-size:13px;font-weight:500;line-height:1.35}
+.mbox .stx small{margin-top:1px;font-size:11.5px;line-height:1.35}
+html .mbox.ios .iinput{font-size:13px}
+.icard>.iinput{padding:8px 14px}
+.ilabel{width:48px}
+.itag{background:var(--tint)}
+.igap{height:12px}
+.gopts,.gopts.off{margin:0;padding:0;border-left:0}
+.gopts.off{opacity:.4}
+.icard>.gopts+*,.icard>*+.gopts{border-top:1px solid var(--line)}
+.icard .sslide{padding:0 0 10px}
+.icard .sslide .srow{min-height:38px;padding-bottom:2px}
+html .mbox .rng{display:block;width:calc(100% - 28px);margin:0 14px 10px;accent-color:var(--out)}
+html .mbox .sslide .rng{margin-bottom:0}
+.edink .rng{width:130px!important}
+
+/* switches */
+html .tg,html[data-glass] .tg{width:38px;height:22px;border-radius:var(--r-full);background:var(--fill-2);box-shadow:inset 0 0 0 1px var(--line);transition:background var(--ease)}
+html .tg::after,html[data-glass] .tg::after{top:2px;left:2px;width:22px;height:18px;border-radius:var(--r-full);background:#fff;box-shadow:0 1px 3px #0004;transition:transform var(--spring)}
+html .tgi:checked+.tg,html[data-glass] .tgi:checked+.tg{background:var(--out);box-shadow:none}
+html .tgi:checked+.tg::after{transform:translateX(12px)}
+
+/* themes and backgrounds */
+.icard>.tcards{grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;padding:12px 14px}
+html .tcard,html[data-glass] .tcard{gap:6px;padding:4px!important;border:0;border-radius:14px!important;background:none!important;box-shadow:none;font-size:12px;text-align:center}
+.tcard:hover{transform:none}
+.tsw{height:52px;border-radius:var(--r-s);box-shadow:inset 0 0 0 1px var(--line)}
+html .tcard.sel,html[data-glass] .tcard.sel{box-shadow:none;font-weight:600!important}
+.tcard.sel .tsw{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--out)}
+.icard .bgrow{padding:12px 14px 0}
+html .bgsw{width:48px;height:48px;min-height:0!important;border-radius:var(--r-s)!important;box-shadow:inset 0 0 0 1px var(--line)!important;background-color:var(--fill)}
+html .bgsw.sel{border-color:transparent!important;box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--out)!important}
+.icard .bgrow+.srow{margin-top:8px}
+
+.icard .keys{gap:0;margin:0;padding:8px 14px}
+.krow{min-height:28px}
+.krow kbd{border:0;border-radius:6px;background:var(--fill-2);font:500 12px "Segoe UI",system-ui,sans-serif}
+.dndnote{margin:0 0 14px;border:0;border-radius:var(--r-m);background:var(--tint);color:var(--text)}
+
+/* the head of a group, person or channel */
+html .ihero,html[data-glass] .ihero{flex-direction:column;gap:8px;padding:4px 0 6px;border-radius:0;background:none;box-shadow:none;text-align:center}
+html .ihero .av.hero{width:84px;height:84px;font-size:32px}
+.ihero .av.hero svg{width:38px;height:38px}
+.ihtx h3{font-size:19px;font-weight:600}
+.ihero .dim{font-size:12.5px}
+html .ihero .hero-actions{display:flex;justify-content:center;gap:8px;margin-top:8px}
+.iabout{font-size:13px}
+
+/* gallery */
+html[data-side="off"] .modal .cnote{display:block} /* only the folded sidebar hides its notes; the gallery loads when this one is seen */
+.galgrid{gap:3px;border-radius:var(--r-m);overflow:hidden}
+.galgrid .galt{border-radius:0!important}
+.gal+.cnote{text-align:center}
+
+/* ---- dropdowns ---- */
+html .dd{gap:8px;height:28px;min-height:0!important;padding:0 9px 0 12px!important;border:0!important;border-radius:var(--r-full)!important;background:var(--fill-2)!important;color:var(--text)!important;box-shadow:none!important;font-size:12.5px!important;font-weight:500}
+html .dd:is(.open,:focus-visible){border:0!important;box-shadow:0 0 0 3px var(--tint)!important}
+html .ddmenu{padding:5px;border:0;border-radius:14px;background:color-mix(in srgb,var(--panel) 97%,var(--text));box-shadow:var(--rim),0 12px 40px #0004;animation:dlgin var(--spring)}
+html[data-glass] .ddmenu{background:color-mix(in srgb,var(--panel) 80%,transparent);-webkit-backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%);backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%)}
+html .ddmenu.closing{animation:ddout .12s ease-in forwards}
+html .ddi{height:30px;min-height:0!important;padding:0 10px!important;border-radius:9px!important;background:none!important;color:var(--text)!important;box-shadow:none!important;font-size:13px!important;font-weight:400}
+.ddi .ddk{color:inherit}
+html .ddi.on{font-weight:500}
+html .ddi:is(:hover,:focus-visible){background:var(--out)!important;color:#fff!important}
+
+/* ---- message info, and files dragged over the window ---- */
+html .rcpt,html[data-glass] .rcpt{z-index:40;background:#0005;-webkit-backdrop-filter:none;backdrop-filter:none}
+html .rcpt .card{padding:18px 20px;animation:dlgin var(--spring)}
+.rcpt h3{font-size:16px;font-weight:600}
+.rcpt h4{margin:14px 0 4px;color:var(--text);font-weight:600;letter-spacing:0;text-transform:none}
+.rcpt .row{padding:5px 0;font-size:13px}
+html .drop{inset:var(--gap);z-index:60;border:2px dashed var(--acc);border-radius:var(--r-l);background:color-mix(in srgb,var(--bg) 88%,var(--acc));color:var(--text);font-size:17px;font-weight:600}
+
+@media (max-width:760px){
+  html .modal.full .mbox.settings .mscroll{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr)}
+  .modal.full .mscroll::before{display:none}
+  html .modal.full .mbox.settings h2{grid-area:1/1/2/2;padding-right:120px}
+  html .modal.full .mbox.settings .stabs{grid-area:2/1/3/2;flex-direction:row;margin:0 6px 8px;padding:2px;border-radius:var(--r-full);background:var(--fill);overflow-x:auto;scrollbar-width:none}
+  html .modal.full .mbox .stab{flex:1 0 auto;justify-content:center;gap:5px;height:28px;padding:0 9px!important;border-radius:var(--r-full)!important;font-size:12px!important}
+  .stab .ico{display:none}
+  html .modal.full .mbox.settings .spage,html .modal.full .mbox.single .spage{grid-area:3/1/4/2;padding:8px 10px 20px}
+  html .mbox.ios .irow:has(.ipill+.ipill){flex-wrap:wrap}
+  .irow:has(.ipill+.ipill) .stx{flex:1 1 100%}
+}
+@media (prefers-reduced-motion:reduce){.mbox,html .modal.full,html .ddmenu,html .rcpt .card{animation:none!important}}

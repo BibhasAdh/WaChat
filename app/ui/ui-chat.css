@@ -1,0 +1,128 @@
+/* Part of the design system, see design.css. Formatted text, lines between messages, pins, emoji, sending several photos,
+   and the storage page. */
+
+/* ---- formatted text ---- */
+.m :is(b,strong){font-weight:650}
+.m code{padding:1px 5px;border-radius:5px;background:var(--fill-2);font:.92em/1.4 Consolas,"Cascadia Mono",monospace}
+.m pre{margin:4px 0;padding:8px 10px;border-radius:var(--r-s);background:var(--fill-2);font:.92em/1.45 Consolas,"Cascadia Mono",monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.m blockquote{margin:3px 0;padding:1px 0 1px 9px;border-left:3px solid color-mix(in srgb,var(--text) 35%,transparent);color:var(--dim)}
+.fli{position:relative;padding-left:15px}
+.fli::before{content:"";position:absolute;left:4px;top:.6em;width:4px;height:4px;border-radius:50%;background:currentColor}
+
+/* ---- lines between messages ---- */
+.mark{align-self:center;display:flex;justify-content:center;max-width:100%;margin:12px 0 8px;color:var(--dim);font-size:11.5px;font-weight:600;user-select:none}
+html[data-bg] .mark span{padding:3px 11px;border-radius:var(--r-full);background:var(--float);color:var(--text)}
+.mark.unread{align-self:stretch;align-items:center;gap:10px;color:var(--acc)}
+.mark.unread::before,.mark.unread::after{content:"";flex:1;height:1px;background:color-mix(in srgb,var(--acc) 35%,transparent)}
+
+/* ---- the button to the newest message ---- */
+.jumpwrap{position:relative;z-index:5;flex:none;height:0}
+#jump{position:absolute;right:18px;bottom:10px;display:grid;place-items:center;width:36px;height:36px;min-height:0!important;padding:0!important;border-radius:50%;background:var(--float);box-shadow:var(--rim),var(--lift)!important;color:var(--text)}
+html[data-glass] #jump{-webkit-backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%);backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%)}
+#jump .badge{position:absolute;top:-6px;right:-4px}
+.badge.dot{min-width:0;width:11px;height:11px;padding:0;color:transparent}
+
+/* ---- pinned messages ---- */
+html .pinbar{display:flex;align-items:center;gap:8px;min-height:38px;margin-top:2px;padding:3px 5px 3px 13px;color:var(--acc)}
+.pinbar>i svg{width:16px;height:16px}
+#pintext{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;min-height:30px!important;padding:0!important;border-radius:var(--r-s);background:none!important;box-shadow:none!important;color:var(--text);font-size:13px!important;font-weight:400;line-height:30px;text-align:left}
+#pintext b{flex:none;color:var(--acc);font-size:12px;font-weight:600}
+#pintext span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pintext span .ico{margin-right:3px;overflow:visible}
+#pinbar:not([hidden])~#older{top:106px}
+#csbar:not([hidden])~#pinbar:not([hidden])~#older{top:146px}
+
+/* ---- emoji ---- */
+#emojipane{display:flex;flex-direction:column;min-height:0}
+.empanel{flex:1;display:flex;flex-direction:column;gap:6px;min-height:0}
+.emq{flex:none;height:30px;padding:0 13px;border:0;border-radius:var(--r-full);outline:0;background:var(--fill);color:var(--text);font:inherit;font-size:13px}
+.emq:focus{outline:2px solid color-mix(in srgb,var(--acc) 70%,transparent)}
+.emtabs{flex:none;display:flex;justify-content:space-between}
+.emgrid{flex:1;min-height:0;overflow-y:auto}
+.emgrid section{content-visibility:auto;contain-intrinsic-size:auto 700px}
+.emgrid h4{margin:6px 4px 3px;color:var(--dim);font-size:11.5px;font-weight:600}
+:is(.emgrid,.emtabs,.stickers .ppane) .em{display:inline-grid;place-items:center;width:34px;height:34px;min-height:0!important;padding:0!important;border-radius:var(--r-s);background:none;box-shadow:none!important;color:var(--text);font:21px/1 "Segoe UI Emoji","Segoe UI",sans-serif!important;transition:none}
+.emtabs .em{width:28px;height:28px;font-size:15px!important;opacity:.75}
+.emgrid .em:hover,.emtabs .em:hover{background:var(--fill-2);opacity:1}
+html .rxpick.rxmore{display:block;width:300px;height:min(340px,calc(100vh - 16px));padding:10px;border-radius:var(--r-m)}
+.rxmore .empanel{height:100%}
+
+/* ---- several photos at once ---- */
+.batch{position:fixed;inset:0;z-index:289;display:flex;flex-direction:column;background:var(--bg);outline:0;animation:sfade .16s ease-out}
+.babar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;height:56px;padding:0 116px 0 16px}
+.babar b{font-size:13.5px;font-weight:600;pointer-events:none}
+.batch .ipill:not(.ghost){background:var(--out);color:#fff}
+.bastage{flex:1;min-height:0;display:grid;place-items:center;padding:4px 24px}
+.bastage img{max-width:100%;max-height:100%;min-height:0;object-fit:contain;border-radius:var(--r-s)}
+.bafile{display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--dim);text-align:center;overflow-wrap:anywhere}
+.bafile b{color:var(--text)}
+.bafoot{flex:none;display:flex;align-items:center;gap:6px;width:min(620px,calc(100% - 32px));margin:10px auto 0}
+.bafoot .pin{flex:1;min-width:0;height:36px;margin:0;padding:0 15px;border:0;border-radius:var(--r-full);background:var(--fill);outline-offset:-1px}
+.bastrip{flex:none;display:flex;gap:6px;padding:10px 16px 14px;overflow-x:auto}
+.bastrip::before,.bastrip::after{content:"";margin:auto}
+.batile{position:relative;flex:none;display:grid;place-items:center;width:52px;height:52px;min-height:0!important;padding:0!important;overflow:hidden;border-radius:var(--r-s);background:var(--fill);box-shadow:none!important;color:var(--dim);touch-action:none}
+.batile img{width:100%;height:100%;object-fit:cover;pointer-events:none}
+.batile.on{outline:2px solid var(--acc);outline-offset:1px}
+.batile.held{opacity:.6;cursor:grabbing}
+
+/* ---- storage ---- */
+html .mbox.prefs .asis .ipill{min-height:28px!important;padding:0 12px!important;border-radius:var(--r-full)!important;font-size:12.5px;font-weight:500}
+html .mbox.prefs .asis .ipill.danger{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.strow .stx{flex:1}
+.stbar{display:block;height:4px;margin-top:6px;border-radius:2px;background:var(--fill-2);overflow:hidden}
+.stbar i{display:block;height:100%;border-radius:2px;background:var(--acc)}
+@media (max-width:760px){.babar{padding-right:112px}.stickers .ptabs button{padding:0 6px!important}}
+@media (max-height:480px){.bastrip{padding:6px 16px 8px}.batile{width:40px;height:40px}}
+@media (prefers-reduced-motion:reduce){.batch{animation:none}}
+
+/* ---- chat filters ---- */
+.filters{flex:none;display:flex;gap:5px;padding:6px 10px 4px;overflow-x:auto;scrollbar-width:none}
+.fchip{flex:none;display:inline-flex;align-items:center;height:24px;min-height:0!important;padding:0 10px!important;border-radius:var(--r-full);background:var(--fill);box-shadow:none!important;color:var(--text);font-size:12px!important;font-weight:500;white-space:nowrap;transition:background var(--ease)}
+.fchip:hover{background:var(--fill-2)}
+.fchip.on{background:var(--tint);color:var(--acc)}
+html[data-side="off"] .filters{display:none}
+
+/* ---- one-time, emoji suggestions, skin tone ---- */
+#ponce.on,.bafoot .ipill.on{background:var(--tint);color:var(--acc)}
+.bafoot .ipill{display:inline-flex;align-items:center;gap:5px}
+.batile.once::after{content:"1";position:absolute;right:3px;bottom:3px;display:grid;place-items:center;width:15px;height:15px;border-radius:50%;background:#000a;color:#fff;font-size:10px;font-weight:700}
+#emojisug .mi span{font-size:13.5px}
+.emtop{flex:none;display:flex;align-items:center;gap:6px}
+.emtop .emq{flex:1;min-width:0}
+.emtop .emtone{display:grid;place-items:center;flex:none;width:30px;height:30px;min-height:0!important;padding:0!important;border-radius:50%;background:none;box-shadow:none!important;font:18px/1 "Segoe UI Emoji",sans-serif!important}
+.emtop .emtone:hover{background:var(--fill-2)}
+
+/* ---- sending a place or a contact ---- */
+.plist{max-height:min(230px,34vh)}
+.plist .mitem{width:100%;min-height:0!important;padding:7px 8px!important;background:none;box-shadow:none!important;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.plist .mitem:hover{background:var(--fill)}
+.plist .mitem>.ico{color:var(--acc)}
+.mitem .nm small{display:block;overflow:hidden;color:var(--dim);font-size:11.5px;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- video note ---- */
+.batch.vnote .babar{justify-content:space-between}
+.vnstage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+.vnstage>b{font-size:15px;font-variant-numeric:tabular-nums}
+.vnstage p{margin:0;padding:0 20px;text-align:center}
+.vnring{--p:0;position:relative;width:min(320px,48vh);aspect-ratio:1;padding:6px;border-radius:50%;background:conic-gradient(var(--acc) calc(var(--p)*360deg),var(--fill-2) 0)}
+.vnring :is(canvas,video){display:block;width:100%;height:100%;border-radius:50%;background:#111;object-fit:cover}
+.vnring canvas{transform:scaleX(-1)} /* like a mirror; what is sent is not turned round */
+.vnfoot{flex:none;display:flex;align-items:center;justify-content:center;gap:12px;min-height:84px;padding-bottom:16px}
+.vnrec{width:58px;height:58px;min-height:0!important;padding:0!important;border-radius:50%;background:var(--bad);box-shadow:0 0 0 3px var(--bg),0 0 0 6px var(--fill-2)!important}
+.vnrec::after{content:"";display:block;width:20px;height:20px;margin:auto;border-radius:50%;background:#fff;transition:border-radius var(--ease)}
+.vnrec.on::after{border-radius:5px}
+.vnrec:disabled{opacity:.4}
+
+/* ---- corrections ---- */
+.filters{-webkit-mask:linear-gradient(90deg,#000 calc(100% - 22px),transparent);mask:linear-gradient(90deg,#000 calc(100% - 22px),transparent);padding-right:22px} /* more to the right */
+#emojisug .mi:not(.sel) span{color:var(--text)}
+main:has(>.replybar:not([hidden]))>.toast{bottom:134px} /* above the bar, not on its buttons */
+.plist:not(:empty)+.pin{margin-top:10px}
+@media (max-height:480px){
+  .plist{max-height:98px}
+  .mbox:not(.settings) .fwlist{max-height:124px}
+  .mbox:has(.plist) p.dim{margin:0 0 8px;font-size:11.5px}
+}
+
+/* low windows: dialogs stay below the window buttons, and scroll inside if they are longer */
+@media (max-height:520px){html .modal:not(.full){box-sizing:border-box;padding:50px 0 8px}html .modal:not(.full) .mscroll{max-height:calc(100vh - 58px);overflow-y:auto}}

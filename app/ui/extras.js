@@ -133,7 +133,7 @@ function onStarred(ev) {
   const m = current && ev.chat === current.jid && curMsgs.find((x) => x.id === ev.id);
   if (!m) return;
   m.starred = ev.value;
-  const el = $("msgs").children[curMsgs.indexOf(m)], t = el?.querySelector(":scope > .mtime");
+  const el = msgEls[curMsgs.indexOf(m)], t = el?.querySelector(":scope > .mtime");
   if (t) { t.textContent = timeText(m); t.classList.toggle("star", !!m.starred); }
   const b = el?.querySelector(".a-star span");
   if (b) b.textContent = m.starred ? "Unstar" : "Star";
@@ -174,7 +174,7 @@ function togglePick(m) {
   paintSelect();
 }
 function paintSelect() {
-  [...$("msgs").children].forEach((el, i) => {
+  [...msgEls].forEach((el, i) => {
     const on = !!picked?.has(curMsgs[i]?.id);
     el.classList.toggle("picked", on);
   });
@@ -203,7 +203,7 @@ $("msgs").addEventListener("click", (e) => {
   if (!picked) return;
   e.preventDefault(); e.stopPropagation();
   const el = e.target.closest(".agrid > .box")?._owner || e.target.closest("#msgs > *");
-  const m = curMsgs[[...$("msgs").children].indexOf(el)];
+  const m = curMsgs[[...msgEls].indexOf(el)];
   if (m) togglePick(m);
 }, true);
 $("msgs").addEventListener("contextmenu", (e) => { if (picked) { e.preventDefault(); e.stopPropagation(); } }, true);
@@ -272,7 +272,7 @@ function openSchedule() {
 }
 function openScheduledList() {
   openInfoPage("Scheduled messages", [], "", () => {}, scheduled.length ? [iCard(scheduledRows(scheduled, openScheduledList, true))]
-    : [h("div", { class: "cnote" }, "Nothing is waiting to be sent. Use the paperclip in a chat to schedule a message.")]);
+    : [h("div", { class: "cnote" }, "Nothing is waiting to be sent. Use the plus button in a chat to schedule a message.")]);
 }
 $("schedbar").onclick = openSchedule;
 
@@ -333,7 +333,8 @@ const blobOf = (b64, type) => new Blob([Uint8Array.from(atob(b64), (c) => c.char
 
 function stagePicture(blob, path) {
   clearPaste();
-  pasted = { blob, path, url: URL.createObjectURL(blob) };
+  pasted = { blob, path, url: URL.createObjectURL(blob), once: false };
+  paintOnce();
   $("pimg").src = pasted.url;
   $("pinfo").textContent = `${fmtSize(blob.size)} \u00B7 add a caption and press Enter`;
   $("pastebar").hidden = false;
@@ -343,10 +344,13 @@ async function readPicture(path) { // null when it is not a picture that can be 
   const r = await call({ cmd: "read_image", path });
   return r.ok ? blobOf(r.data, r.mime) : null;
 }
-// One picture waits for a caption or an edit; several files, and everything else, go out at once.
+// One picture waits for a caption or an edit, several photos and videos open in a view of their own (batch.js), and
+// everything else goes out at once.
 async function attachFiles(paths) {
   const c = current;
   if (!c || !paths?.length || PhotoEditor.isOpen || AppLock.locked) return;
+  if (PhotoBatch.isOpen) return PhotoBatch.open(paths);
+  if (paths.length > 1 && !isChannel(c.jid) && paths.every(PhotoBatch.fits)) return PhotoBatch.open(paths, c);
   if (paths.length === 1 && EDITABLE.test(paths[0]) && !isChannel(c.jid)) {
     const blob = await readPicture(paths[0]);
     if (current !== c) return;
@@ -354,12 +358,15 @@ async function attachFiles(paths) {
   }
   sendFiles(paths);
 }
+// For one-time viewing: the other person can open it a single time, on their phone.
+function paintOnce() { $("ponce").classList.toggle("on", !!pasted?.once); $("ponce").setAttribute("aria-pressed", String(!!pasted?.once)); }
+$("ponce").onclick = () => { if (!pasted) return; pasted.once = !pasted.once; paintOnce(); toast(pasted.once ? "It can be opened once" : "It stays in the chat"); $("input").focus(); };
 $("pedit").onclick = async () => {
   const p = pasted;
   if (!p || PhotoEditor.isOpen) return;
   try {
     const r = await PhotoEditor.open(p.blob);
-    if (r?.edited && pasted === p) stagePicture(r.blob);
+    if (r?.edited && pasted === p) { stagePicture(r.blob); pasted.once = p.once; paintOnce(); }
   } catch (e) { toast("Could not open that picture: " + (e.message || e)); }
 };
 

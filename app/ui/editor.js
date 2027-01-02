@@ -2,7 +2,8 @@
 // Edit a picture before it is sent: crop, turn, draw and write on it. Uses h() and toast() from app.js.
 //
 // PhotoEditor.open(blob, { action, caption }) returns a promise of { blob, edited, caption }, or of null if you cancel.
-// action: text of the button that finishes. caption: a text to start the caption box with, or null for no box.
+// action: text of the button that finishes. caption: a text to start the caption box with, or null for no box. tool: the one to start with. always: give a new
+// picture back even if nothing was changed.
 const PhotoEditor = (() => {
   const MAX_SIDE = 4096, MAX_BYTES = 10 * 1024 * 1024; // the core takes up to 11 MB
   const COLORS = ["#ffffff", "#111111", "#ff3b30", "#ffcc00", "#34c759", "#0a84ff", "#bf5af2"];
@@ -34,7 +35,7 @@ const PhotoEditor = (() => {
     g.restore();
   }
 
-  async function open(blob, { action = "Done", caption = null } = {}) {
+  async function open(blob, { action = "Done", caption = null, tool: first = "draw", always = false } = {}) {
     const bmp = await createImageBitmap(blob); // (turned the way the camera was held)
     const k0 = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
     let base = canvasOf(bmp.width * k0, bmp.height * k0), items = [];
@@ -48,17 +49,19 @@ const PhotoEditor = (() => {
       const frame = h("div", { class: "edcrop", hidden: true }, ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((d) => { const s = h("i", { class: d }); s.dataset.d = d; return s; }));
       const wrap = h("div", { class: "edwrap" }, view, frame), stage = h("div", { class: "edstage" }, wrap);
       const btn = (text, onclick, cls = "", title = "") => h("button", { type: "button", class: "edb " + cls, title, onclick }, text);
-      const tools = { crop: btn("Crop", () => setTool("crop")), draw: btn("Draw", () => setTool("draw")), text: btn("Text", () => setTool("text"), "", "Click on the picture to write. Drag a text to move it.") };
-      const undoBtn = btn("Undo", undo, "", "Ctrl+Z");
+      const toolBtn = (icon, text, onclick, title = text) => btn([ico(icon, 20), h("span", { class: "hid" }, text)], onclick, "", title);
+      const tools = { crop: toolBtn("crop", "Crop", () => setTool("crop")), draw: toolBtn("edit", "Draw", () => setTool("draw")), text: toolBtn("text", "Text", () => setTool("text"), "Text: click on the picture to write. Drag a text to move it.") };
+      const undoBtn = toolBtn("undo", "Undo", undo, "Undo (Ctrl+Z)");
       const applyCrop = btn("Apply crop", () => setTool("draw"), "main");
-      const range = h("input", { type: "range", min: 2, max: 40, value: thick, class: "rng", title: "Size", oninput: () => { thick = +range.value; } });
+      const range = h("input", { type: "range", min: 2, max: 40, value: thick, class: "rng", title: "Size", oninput: () => { thick = +range.value; paintSize(); } });
+      const dot = h("i", {}), paintSize = () => { dot.style.width = dot.style.height = 4 + thick * 0.45 + "px"; }; // how thick the line will be
       const swatches = COLORS.map((c) => h("button", { type: "button", class: "edsw", title: "Colour", style: "background:" + c, onclick: () => { color = c; paintBar(); } }));
-      const ink = h("div", { class: "edink" }, swatches, range);
+      const ink = h("div", { class: "edink" }, swatches, range, h("span", { class: "edsize" }, dot));
       const cap = caption === null ? null : h("input", { type: "text", class: "edcap", value: caption, placeholder: "Add a caption", maxLength: 1000 });
       const note = h("div", { class: "toast lbnote", hidden: true });
       const done = btn(action, finish, "main");
       const root = h("div", { class: "ed", tabIndex: -1 },
-        h("div", { class: "edbar" }, h("div", {}, tools.crop, btn("Rotate", rotate), tools.draw, tools.text, undoBtn), h("div", {}, btn("Cancel", cancel), done)),
+        dragArea({ class: "edbar" }, btn("Cancel", cancel, "plain"), h("div", { class: "edtools" }, tools.crop, toolBtn("rotate", "Rotate", rotate), tools.draw, tools.text, undoBtn), done),
         stage, h("div", { class: "edfoot" }, ink, applyCrop), cap ? h("div", { class: "edfoot" }, cap) : null, note);
 
       const unit = () => Math.max(base.width, base.height) / 1000; // sizes look the same on small and large pictures
@@ -175,7 +178,8 @@ const PhotoEditor = (() => {
         const p = posOf(e);
         e.preventDefault(); // (keeps the focus, so leaving the text box is up to us)
         if (tool === "crop") {
-          if (frame.contains(e.target)) drag = { kind: "crop", d: e.target.dataset.d || "", p, r: crop };
+          const d = e.target.dataset.d || "", whole = crop.w >= base.width - 1 && crop.h >= base.height - 1;
+          drag = d || (!whole && frame.contains(e.target)) ? { kind: "crop", d, p, r: crop } : { kind: "pick", p, r: crop }; // pick: pull up a new frame
         } else if (tool === "text") {
           if (field) return commitField();
           const t = textAt(p);
@@ -192,6 +196,11 @@ const PhotoEditor = (() => {
         if (!drag || e.pointerId !== drag.id) return;
         const p = posOf(e);
         if (drag.kind === "crop") return moveCrop(drag.d, drag.p.x, drag.p.y, drag.r, p.x, p.y);
+        if (drag.kind === "pick") {
+          const a = { x: clamp(drag.p.x, 0, base.width), y: clamp(drag.p.y, 0, base.height) }, z = { x: clamp(p.x, 0, base.width), y: clamp(p.y, 0, base.height) };
+          crop = { x: Math.min(a.x, z.x), y: Math.min(a.y, z.y), w: Math.abs(a.x - z.x), h: Math.abs(a.y - z.y) };
+          return paintCrop();
+        }
         if (drag.kind === "draw") { drag.s.points.push(p); return redraw(); }
         if (!drag.t || (!drag.moved && Math.hypot(p.x - drag.p.x, p.y - drag.p.y) * shown() < 4)) return;
         if (!drag.moved) { remember(); drag.moved = true; drag.now = drag.t; }
@@ -202,6 +211,7 @@ const PhotoEditor = (() => {
       const lift = (e) => {
         if (!drag || e.pointerId !== drag.id) return;
         const d = drag; drag = null;
+        if (d.kind === "pick" && Math.min(crop.w, crop.h) * shown() < MIN_CROP) { crop = d.r; paintCrop(); } // only a click
         if (d.kind === "text" && !d.moved && e.type === "pointerup") openField(d.p, d.t);
         paintBar();
       };
@@ -232,7 +242,7 @@ const PhotoEditor = (() => {
       async function finish() {
         commitField(); takeCrop();
         const text = cap ? cap.value.trim() : "";
-        if (!history.length) return leave({ blob, edited: false, caption: text });
+        if (!history.length && !always) return leave({ blob, edited: false, caption: text });
         done.disabled = true;
         try {
           let out = bake(base.width, base.height, (g) => { g.fillStyle = "#fff"; g.fillRect(0, 0, base.width, base.height); }); // JPEG has no transparency
@@ -252,7 +262,8 @@ const PhotoEditor = (() => {
       document.body.appendChild(root);
       root.focus({ preventScroll: true });
       sizes.observe(stage);
-      layout(); paintBar();
+      layout(); paintBar(); paintSize();
+      if (first !== tool) setTool(first);
     });
   }
 

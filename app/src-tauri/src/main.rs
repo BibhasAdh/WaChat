@@ -100,6 +100,82 @@ mod autostart {
     }
 }
 
+/// Pictures of a screen, for sending a screenshot. The app's own window is left out, so it does not have to move away.
+#[cfg(windows)]
+mod screenshot {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+
+    /// The rectangle as a BMP file.
+    pub fn take(own: HWND, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+        unsafe {
+            let hidden = SetWindowDisplayAffinity(own, WDA_EXCLUDEFROMCAPTURE).is_ok();
+            std::thread::sleep(std::time::Duration::from_millis(150)); // until Windows has drawn the screen without it
+            let result = copy(x, y, w, h);
+            if hidden {
+                let _ = SetWindowDisplayAffinity(own, WDA_NONE);
+            }
+            result
+        }
+    }
+
+    unsafe fn copy(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+        const HEAD: usize = 54; // the two headers of a BMP file
+        let (row, screen) = ((w as usize * 3).div_ceil(4) * 4, GetDC(None));
+        if w <= 0 || h <= 0 || screen.is_invalid() {
+            return Err("the screen cannot be read".into());
+        }
+        let size = row * h as usize;
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(memory, bitmap.into());
+        let copied = BitBlt(memory, 0, 0, w, h, Some(screen), x, y, SRCCOPY | CAPTUREBLT);
+        SelectObject(memory, old);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: h, biPlanes: 1, biBitCount: 24, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut out = vec![0u8; HEAD + size];
+        let lines = GetDIBits(memory, bitmap, 0, h as u32, Some(out[HEAD..].as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        copied.map_err(|e| e.message())?;
+        if lines != h {
+            return Err("the screen cannot be read".into());
+        }
+        out[..2].copy_from_slice(b"BM");
+        for (at, value) in [(2, (HEAD + size) as u32), (10, HEAD as u32), (14, 40), (18, w as u32), (22, h as u32), (26, 1 | 24 << 16)] {
+            out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(out)
+    }
+}
+
+/// The screens, as [width, height], and which one the window is on.
+#[tauri::command]
+fn screens(window: tauri::WebviewWindow) -> Result<(Vec<(u32, u32)>, usize), String> {
+    let all = window.available_monitors().map_err(|e| e.to_string())?;
+    let here = window.current_monitor().ok().flatten();
+    let at = all.iter().position(|m| here.as_ref().is_some_and(|c| c.position() == m.position())).unwrap_or(0);
+    Ok((all.iter().map(|m| (m.size().width, m.size().height)).collect(), at))
+}
+
+#[tauri::command]
+async fn capture_screen(window: tauri::WebviewWindow, index: usize) -> Result<tauri::ipc::Response, String> {
+    let all = window.available_monitors().map_err(|e| e.to_string())?;
+    let m = all.get(index).ok_or("that screen is gone")?;
+    #[cfg(windows)]
+    {
+        let own = windows::Win32::Foundation::HWND(window.hwnd().map_err(|e| e.to_string())?.0);
+        let (p, s) = (m.position(), m.size());
+        screenshot::take(own, p.x, p.y, s.width as i32, s.height as i32).map(tauri::ipc::Response::new)
+    }
+    #[cfg(not(windows))]
+    Err(format!("not available on this system ({:?})", m.name()))
+}
+
 /// Command-line switch: stay in the tray instead of opening the window.
 const HIDDEN: &str = "--hidden";
 
@@ -315,7 +391,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(Core { stdin: Mutex::new(None), child: Mutex::new(None) })
         .manage(Toast { ready: AtomicBool::new(false), queue: Mutex::new(Vec::new()), corner: Mutex::new("br".into()) })
-        .invoke_handler(tauri::generate_handler![core_send, set_unread, set_close_hides, notify, toast_show, toast_ready, toast_resize, toast_close, toast_action, open_url, get_autostart, set_autostart])
+        .invoke_handler(tauri::generate_handler![core_send, set_unread, set_close_hides, notify, toast_show, toast_ready, toast_resize, toast_close, toast_action, open_url, get_autostart, set_autostart, screens, capture_screen])
         .setup(|app| {
             let mut cmd = Command::new(core_path());
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
@@ -395,4 +471,15 @@ fn main() {
                 kill_core(app);
             }
         });
+}
+
+#[cfg(all(test, windows))]
+mod screenshot_test {
+    /// Needs a desktop, so it only runs when asked for: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn reads_a_piece_of_the_screen() {
+        let bmp = super::screenshot::take(windows::Win32::Foundation::HWND::default(), 0, 0, 33, 20).unwrap();
+        assert_eq!((&bmp[..2], bmp.len()), (&b"BM"[..], 54 + 100 * 20)); // rows are padded to 4 bytes
+    }
 }

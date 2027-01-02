@@ -6,8 +6,6 @@
   const invoke = window.__TAURI__.core.invoke;
   const stack = document.getElementById("stack");
   const cards = new Map(); // chat jid -> { el, n, ...parts }
-  const COLORS = ["#e57373", "#f06292", "#ba68c8", "#7986cb", "#4fc3f7", "#4db6ac", "#81c784", "#ffb74d", "#a1887f", "#90a4ae"];
-  const colorOf = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
   const MAX = 4;
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -15,8 +13,8 @@
 
   function paintAvatar(av, n) {
     av.replaceChildren();
-    av.style.background = colorOf(n.chat || n.name);
-    const letter = () => { av.replaceChildren(); av.textContent = (n.name || "?").trim().charAt(0).toUpperCase() || "?"; };
+    av.style.background = ""; // (the grey of .av)
+    const letter = () => { av.replaceChildren(); if ((n.chat || "").endsWith("@g.us")) av.append(ico("people", 20)); else av.textContent = (n.name || "?").trim().charAt(0).toUpperCase() || "?"; };
     if (n.avatar) {
       const i = new Image();
       i.alt = ""; i.draggable = false; i.src = n.avatar;
@@ -43,7 +41,7 @@
     nm.append(nmText, cnt);
     const tx = el("div", "tx");
     body.append(nm, tx);
-    const x = el("button", "x", "\u2715"); x.type = "button"; x.title = "Dismiss";
+    const x = el("button", "x"); x.type = "button"; x.title = "Dismiss"; x.setAttribute("aria-label", "Dismiss"); x.append(ico("close", 14));
     card.append(av, body, x);
     const c = { chat: n.chat, el: card, av, nmText, cnt, tx, count: 0, bar: el("i", "bar") };
     if (n.chat && n.canReply !== false) {
@@ -53,7 +51,7 @@
       acts.append(reply, read);
       const form = el("form", "rrow"); form.hidden = true;
       const input = el("input"); input.type = "text"; input.placeholder = "Type a reply\u2026"; input.maxLength = 4000;
-      const send = el("button", "tbtn main", "Send"); send.type = "submit";
+      const send = el("button", "tbtn main"); send.type = "submit"; send.title = "Send"; send.setAttribute("aria-label", "Send"); send.append(ico("send", 15));
       form.append(input, send);
       card.append(acts, form);
       reply.onclick = (e) => { e.stopPropagation(); acts.hidden = true; form.hidden = false; card.classList.add("hold"); input.focus(); };
@@ -63,7 +61,7 @@
         const text = input.value.trim();
         if (!text) return;
         action("reply", n.chat, text);
-        form.hidden = true; c.tx.textContent = "Sent \u2713"; card.classList.add("sent", "hold");
+        form.hidden = true; c.tx.replaceChildren(ico("check", 14), " Sent"); card.classList.add("sent", "hold");
         setTimeout(() => dismiss(n.chat), 900);
       };
       form.onclick = (e) => e.stopPropagation();
@@ -88,7 +86,7 @@
     paintAvatar(c.av, n);
     c.nmText.textContent = n.name;
     c.cnt.hidden = c.count < 2; c.cnt.textContent = c.count;
-    c.tx.textContent = (n.who ? n.who + ": " : "") + n.text;
+    c.tx.replaceChildren(n.who ? n.who + ": " : "", ...previewLine(n.text || ""));
     c.el.classList.remove("sent", "hold");
     startBar(c, n.secs || 7);
   }

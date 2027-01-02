@@ -50,9 +50,12 @@ func handleOwnReceipt(ctx context.Context, v *events.Receipt) {
 	readElsewhere(chat, newest)
 }
 
-// handleMarkRead applies "mark as read" from the phone's chat list. ("Mark as unread" is only a reminder there.)
+// handleMarkRead applies "mark as read" and "mark as unread" from the phone's chat list. The second is only a reminder: the
+// messages stay read.
 func handleMarkRead(ctx context.Context, v *events.MarkChatAsRead) {
-	if !v.Action.GetRead() {
+	read := v.Action.GetRead()
+	handlePhoneFlag(ctx, v.JID, flagUnread, onOff(!read, 1), v.Timestamp)
+	if !read {
 		return
 	}
 	upTo := v.Action.GetMessageRange().GetLastMessageTimestamp()

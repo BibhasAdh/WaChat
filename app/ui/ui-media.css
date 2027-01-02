@@ -1,0 +1,100 @@
+/* Photo viewer, picture editor, call banner, uploads and short messages. Part of the design system, see design.css.
+
+   The viewer and the editor are dark in every theme, so that the picture is what you see. Their controls sit in strips
+   of their own: nothing lies over a picture that fits the window. */
+.lb,.ed{--panel:#2a2a2d;--acc:var(--c-acc);--ink:var(--c-ink);--float:#ffffff1c;--rim:inset 0 0 0 1px var(--line);--lift:0 0 #0000;background:#1c1c1e}
+html[data-glass] :is(.lb,.ed){--rim:inset 0 0 0 1px var(--line),inset 0 1px 0 #ffffff38}
+
+/* ---- capsules of buttons, shared by both ---- */
+.lb .lbb,.ed .edb{min-width:34px;height:34px;transition:background var(--ease),transform var(--spring)}
+.lb .lbb:hover:not(:disabled),.ed .edb:hover:not(:disabled){background:var(--fill-2)}
+:is(.lbzoom,.lbacts,.lbend,.edtools){display:flex;align-items:center;gap:0;padding:1px;border-radius:var(--r-full);background:var(--float);box-shadow:var(--rim)}
+.lbacts:empty{display:none}
+
+/* ---- viewer ---- */
+.lbbar{gap:8px;height:56px;padding:0 116px 0 18px}
+.lbwho{pointer-events:none} /* so that the window can be dragged by it */
+.lbwho b{font-weight:600}
+.lbmid,.lbright{gap:8px}
+.lb .lbpc{min-width:50px;padding:0 4px!important;font-weight:500}
+.lb .lblive{height:36px;margin:0;padding:0 13px 0 9px!important;background:var(--float);box-shadow:var(--rim)!important;font-weight:500}
+.lb .lblive.on,.lb .lblive.on:hover{background:var(--c-out);color:#fff}
+.lb .lbnav{width:38px;height:38px;margin-top:-19px;background:#2a2a2dcc;box-shadow:var(--rim)!important}
+.lb .lbnav:hover:not(:disabled){background:#2a2a2d}
+html[data-glass] .lb .lbnav{background:#2a2a2d8c;-webkit-backdrop-filter:blur(12px) saturate(170%);backdrop-filter:blur(12px) saturate(170%)}
+.lb .lbnav:active:not(:disabled){transform:scale(.94)}
+.lbcap{padding:6px 24px 2px;font-size:13px}
+.lbstrip{height:58px;padding:7px 14px 9px}
+.lb .lbt{width:42px;height:42px;opacity:.5;transition:opacity var(--ease),transform var(--spring)}
+.lb .lbt:hover{opacity:.85}
+.lbreply{align-items:center;gap:0;height:38px;margin-top:6px;padding:2px;border-radius:var(--r-full);background:var(--float);box-shadow:var(--rim)}
+.lbreply:focus-within{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acc) 60%,transparent)}
+.lbreply input{height:34px;background:none;font-size:14px;outline:0!important}
+.lb .lbreply .lbb{width:30px;min-width:30px;height:30px;margin-right:2px;padding:0!important;background:var(--c-out);color:#fff}
+
+/* ---- editor ---- */
+.edbar{align-items:center;gap:10px;min-height:56px;padding:0 116px 0 14px}
+.edbar>div{flex-wrap:nowrap}
+.edtools{margin:0 auto}
+.ed .edtools .edb{padding:0!important;width:38px}
+.edb .hid{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ed .edb{position:relative;font-weight:500}
+.ed .edb.on{background:#fff;color:#1d1d1f}
+.ed .edb.plain,.ed .edb.main{height:36px;padding:0 15px!important;background:var(--float);box-shadow:var(--rim)!important}
+.ed .edb.main,.ed .edb.main:hover:not(:disabled){background:var(--c-out);color:#fff;font-weight:600}
+.edfoot{min-height:0;padding:4px 16px 12px}
+.ed .edink{gap:9px;height:40px;padding:0 16px 0 12px;border-radius:var(--r-full);background:var(--float);box-shadow:var(--rim)}
+.ed .edsw{width:22px;height:22px;transition:transform var(--spring)}
+.ed .edsw.on{outline:2px solid #fff;outline-offset:2px;transform:scale(.9)}
+.ed .edink .rng{width:120px;margin-left:6px}
+.ed .edsize{display:flex;align-items:center;justify-content:center;width:22px;height:22px}
+.ed .edsize i{border-radius:50%;background:#fff}
+.edcap{height:38px;border-radius:var(--r-full);background:var(--float);box-shadow:var(--rim);font-size:14px}
+.edwrap{overflow:visible} /* the handles may stick out; the stage clips the shade around the crop */
+.edcrop{box-shadow:0 0 0 9999px #0009,inset 0 0 0 1px #fff;background:
+  linear-gradient(#fff5,#fff5) 33.33% 0/1px 100% no-repeat,linear-gradient(#fff5,#fff5) 66.66% 0/1px 100% no-repeat,
+  linear-gradient(#fff5,#fff5) 0 33.33%/100% 1px no-repeat,linear-gradient(#fff5,#fff5) 0 66.66%/100% 1px no-repeat}
+
+/* ---- short messages at the bottom ---- */
+html .toast{padding:8px 16px;border:0;border-radius:var(--r-l);background:color-mix(in srgb,var(--panel) 97%,var(--text));box-shadow:var(--rim),0 12px 40px #0004;color:var(--text);font-size:13px;line-height:1.35;animation:mediain var(--spring)}
+html[data-glass] .toast{background:color-mix(in srgb,var(--panel) 78%,transparent);-webkit-backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%);backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%)}
+html[data-glass] .toast::before{content:none}
+@keyframes mediain{from{opacity:0;translate:0 10px;scale:.96}to{opacity:1;translate:0 0;scale:1}}
+
+/* ---- uploads ---- */
+.uptray{right:14px;bottom:122px;width:264px;gap:6px}
+html .uprow{padding:10px 14px 12px;border:0;border-radius:var(--r-m);background:color-mix(in srgb,var(--panel) 97%,var(--text));box-shadow:var(--rim),0 12px 40px #0003;animation:mediain var(--spring)}
+html[data-glass] .uprow{background:color-mix(in srgb,var(--panel) 78%,transparent);-webkit-backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%);backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%)}
+.upn{margin-bottom:7px}
+.upn b{font-weight:600}
+.upbar{height:4px;border-radius:var(--r-full);background:var(--fill-2)}
+.upbar i,.uprow.ok .upbar i{border-radius:var(--r-full);background:var(--acc)}
+.uprow.bad .upbar i{background:var(--bad)}
+.uprow.bad .upn small{color:var(--bad)}
+
+/* ---- somebody is calling ---- */
+html .callbar{top:58px;gap:10px;min-width:min(380px,calc(100vw - 24px));max-width:calc(100vw - 24px);padding:8px 10px;border:0;border-radius:var(--r-l);background:color-mix(in srgb,var(--panel) 97%,var(--text));box-shadow:var(--rim),0 12px 40px #0004}
+html:not([data-viewer]) .callbar:not(.out){animation:mediain var(--spring)}
+html[data-glass] .callbar{background:color-mix(in srgb,var(--panel) 78%,transparent);-webkit-backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%);backdrop-filter:blur(calc(var(--blur)*.8)) saturate(170%)}
+.callbar .av{width:40px;height:40px;font-size:16px;overflow:visible}
+.callbar .av img{border-radius:50%}
+.callbar .av::after{inset:-3px;border-color:var(--acc)}
+.cbtx{gap:1px}
+.cbtx b{font-size:13.5px;font-weight:600}
+.cbtx span{font-size:12.5px}
+.callbar button{height:32px;transition:background var(--ease),transform var(--spring)}
+.callbar .cbdecl{display:flex;align-items:center;gap:6px;padding:0 14px!important;background:var(--bad)!important;font-size:13px;font-weight:600}
+.callbar .cbdecl:hover{filter:none;background:color-mix(in srgb,var(--bad) 85%,#000)!important}
+.callbar .cbx{display:grid;place-items:center;width:32px;background:var(--fill)!important}
+.callbar .cbx:hover{background:var(--fill-2)!important}
+
+@media (min-width:761px){html .callbar{left:calc(50% + 156px);max-width:calc(100vw - 340px)}html[data-side="off"] .callbar{left:calc(50% + 36px)}} /* over the chat, not over the list */
+@media (max-width:760px){
+  .lbbar{gap:6px;padding:0 112px 0 10px}.lbmid,.lbright{gap:6px}
+  .lb .lbbar .lbb{min-width:31px;padding:0 5px!important}
+  .lb .lbpc{min-width:42px!important}
+  .lb .lblive{padding:0 10px 0 7px!important}
+  .edbar{gap:6px;padding:0 112px 0 10px}
+}
+@media (max-height:480px){.lbstrip{height:46px;padding:4px 12px 6px}.lb .lbt{width:34px;height:34px}.lbcap{max-height:40px}.edfoot{padding-bottom:8px}}
+@media (prefers-reduced-motion:reduce){html :is(.toast,.uprow,.callbar){animation:none!important}}

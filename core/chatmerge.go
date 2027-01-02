@@ -80,6 +80,8 @@ func mergeChatsWith(canon func(string) string) []string {
 			`DELETE FROM motion WHERE chat=?2`,
 			`UPDATE OR REPLACE star_sync SET chat=? WHERE chat=?`,
 			`UPDATE scheduled SET chat=? WHERE chat=?`,
+			`UPDATE OR IGNORE pins SET chat=? WHERE chat=?`,
+			`DELETE FROM pins WHERE chat=?2`,
 			`UPDATE OR REPLACE flag_sync SET chat=? WHERE chat=?`,
 		} {
 			_, _ = tx.Exec(q, target, pn)
@@ -88,7 +90,7 @@ func mergeChatsWith(canon func(string) string) []string {
 		_, _ = tx.Exec(`UPDATE chats SET
   name = CASE WHEN chats.name='' THEN old.name ELSE chats.name END,
   unread = chats.unread + old.unread,
-  archived = MAX(chats.archived, old.archived), pinned = MAX(chats.pinned, old.pinned),
+  archived = MAX(chats.archived, old.archived), pinned = MAX(chats.pinned, old.pinned), marked = MAX(chats.marked, old.marked),
   muted_until = CASE WHEN chats.muted_until=0 THEN old.muted_until ELSE chats.muted_until END
   FROM (SELECT * FROM chats WHERE jid=?2) old WHERE chats.jid=?1`, target, pn)
 		_, _ = tx.Exec(`DELETE FROM chats WHERE jid=?`, pn)

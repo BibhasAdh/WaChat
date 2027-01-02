@@ -118,7 +118,7 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, nil)
-	case "archive_chat", "pin_chat", "mute_chat":
+	case "archive_chat", "pin_chat", "mute_chat", "mark_unread":
 		if err := flagCommand(ctx, c); err != nil {
 			fail(err)
 			return
@@ -175,8 +175,11 @@ func runCommand(ctx context.Context, c command) {
 		}
 		reply(true, map[string]any{"n": others})
 	case "read":
-		markRead(c.Chat)
+		marked := markRead(c.Chat)
 		reply(true, nil)
+		if marked {
+			go pushFlags(ctx, false)
+		}
 		sendReadReceipts(ctx, c.Chat)
 	case "settings":
 		reply(true, map[string]any{"settings": map[string]any{"send_receipts": getSetting("send_receipts", "1") == "1"}})
@@ -255,7 +258,7 @@ func runCommand(ctx context.Context, c command) {
 			fail(err)
 			return
 		}
-		m, err := sendPastedImage(ctx, jid, c.Data, c.Text)
+		m, err := sendPastedImage(withOnce(ctx, c.Value), jid, c.Data, c.Text) // Value: for one-time viewing
 		if err != nil {
 			fail(err)
 			return
@@ -372,7 +375,7 @@ func runCommand(ctx context.Context, c command) {
 		}
 		var m msgRow
 		if c.Cmd == "send_file" {
-			m, err = sendFile(withProgress(ctx, c.ID), jid, c.Path, c.Text)
+			m, err = sendFile(withOnce(withProgress(ctx, c.ID), c.Value), jid, c.Path, c.Text)
 		} else {
 			m, err = sendSticker(ctx, jid, c.Path)
 		}
@@ -381,6 +384,43 @@ func runCommand(ctx context.Context, c command) {
 			return
 		}
 		reply(true, map[string]any{"message": m})
+	case "send_location", "send_contacts", "send_video_note":
+		jid, err := types.ParseJID(c.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		var m msgRow
+		switch c.Cmd {
+		case "send_contacts":
+			m, err = sendContacts(ctx, jid, c.JIDs)
+		case "send_video_note":
+			m, err = sendVideoNote(ctx, jid, c.Data, c.Thumb, c.Seconds)
+		default: // Text: its name, Query: its address
+			var msg *waE2E.Message
+			if msg, err = locationMessage(c.Lat, c.Lng, c.Text, c.Query); err == nil {
+				m, err = sendContent(ctx, jid, msg)
+			}
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"message": m})
+	case "find_places":
+		list, err := findPlaces(ctx, c.Query)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"places": list})
+	case "export_chat":
+		res, err := exportChat(ctx, c.Chat, c.Path, c.Key)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"result": res})
 	case "send_gif":
 		jid, err := types.ParseJID(c.To)
 		if err != nil {
@@ -499,6 +539,28 @@ func runCommand(ctx context.Context, c command) {
 		pushStars(ctx)
 	case "starred": // Chat: empty for all
 		reply(true, map[string]any{"messages": starredMessages(ctx, c.Chat, 500)})
+	case "pinned_msgs":
+		reply(true, map[string]any{"messages": pinnedMessages(ctx, c.Chat, time.Now())})
+	case "pin_msg": // Seconds: for how long, 0 to unpin
+		if err := pinMessage(ctx, c.Chat, c.MsgID, c.Seconds); err != nil {
+			fail(err)
+			return
+		}
+		reply(true, nil)
+	case "storage":
+		list, err := storageByChat()
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"chats": list})
+	case "clear_storage": // Value: all chats
+		freed, err := clearStorage(c.Chat, c.Value)
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(true, map[string]any{"bytes": freed})
 	case "gallery":
 		list, err := galleryPage(ctx, c.Chat, c.Key, c.Offset, c.Limit)
 		if err != nil {
@@ -917,6 +979,9 @@ func handleEvent(ctx context.Context, evt any) {
 			return
 		}
 		chat := canonJID(ctx, v.Info.Chat).String()
+		if handlePin(v, chat) {
+			return
+		}
 		if id, ok := takeMotion(ctx, v, chat); ok {
 			if _, err := storedMotion(ctx, chat, id); err == nil { // otherwise the image is still on its way
 				emit(map[string]any{"type": "motion", "chat": chat, "id": id})
